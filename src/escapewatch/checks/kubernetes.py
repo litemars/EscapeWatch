@@ -52,7 +52,7 @@ class ServiceAccountTokenCheck(BaseCheck):
         findings.append(Finding(
             id="EW-K8S-001",
             title="Kubernetes service account token mounted",
-            severity=Severity.MEDIUM,
+            severity=Severity.INFO,
             confidence=Confidence.HIGH,
             category=Category.KUBERNETES,
             evidence="Service account token found at default mount path",
@@ -109,6 +109,9 @@ class KubeAPIReachabilityCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.allow_active_probes:
+            return findings
+
         api_host = os.environ.get("KUBERNETES_SERVICE_HOST")
         api_port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
 
@@ -164,7 +167,15 @@ class KubeconfigCheck(BaseCheck):
         ]
 
         for kc_path in kubeconfig_paths:
-            if kc_path and self._path_exists(kc_path):
+            if not kc_path or not self._path_exists(kc_path):
+                continue
+            content = self._read_file(kc_path)
+            if not content or not any(marker in content for marker in (
+                "client-certificate-data:", "client-key-data:", "token:",
+                "exec:", "auth-provider:",
+            )):
+                continue
+            if content:
                 findings.append(Finding(
                     id="EW-K8S-004",
                     title=f"Kubeconfig file found: {kc_path}",
@@ -205,12 +216,15 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
         "rolebindings", "clusterroles", "roles", "serviceaccounts", "nodes",
         "nodes/proxy",
     }
-    READ_DANGEROUS_RESOURCES = {"nodes/proxy", "nodes/log"}
+    READ_DANGEROUS_RESOURCES = {"nodes/proxy"}
     WRITE_VERBS = {"create", "update", "patch", "delete", "deletecollection", "*"}
     READ_VERBS = {"get", "list", "watch", "*"}
 
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
+
+        if not self.environment.allow_active_probes:
+            return findings
 
         token = self._read_file(SA_TOKEN_PATH)
         if not token:
@@ -254,6 +268,16 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
                 for r in resources:
                     if r != "*":
                         wildcard_resources.append(r)
+            if "*" in resources:
+                if verbs & (self.READ_VERBS | self.WRITE_VERBS):
+                    nodes_proxy_access.append("nodes/proxy")
+                    nodes_proxy_verbs |= verbs & (self.READ_VERBS | self.WRITE_VERBS)
+                if verbs & self.READ_VERBS:
+                    can_read_secrets = True
+                if verbs & {"create", "*"}:
+                    can_create_pods = True
+                if verbs & {"patch", "update", "*"}:
+                    ephemeral_writes.append("pods/ephemeralcontainers")
             for r in resources:
                 if r in self.READ_DANGEROUS_RESOURCES:
                     matched = verbs & (self.READ_VERBS | self.WRITE_VERBS)
@@ -265,10 +289,65 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
                         sensitive_writes.append(r)
                     if r == "secrets" and (verbs & self.READ_VERBS):
                         can_read_secrets = True
-                    if r in ("pods", "pods/exec") and (verbs & {"create", "*"}):
+                    if r == "pods" and (verbs & {"create", "*"}):
                         can_create_pods = True
-                    if r == "pods/ephemeralcontainers" and (verbs & {"create", "update", "*"}):
+                    if r == "pods/ephemeralcontainers" and (verbs & {"patch", "update", "*"}):
                         ephemeral_writes.append(r)
+
+        # SelfSubjectRulesReview is an intentionally broad UI/listing API and
+        # can be incomplete. Confirm high-impact candidates as concrete request
+        # tuples before assigning severity.
+        if nodes_proxy_access and not self._post_access_review(
+            api_host, api_port, token, verb="get", group="",
+            resource="nodes", subresource="proxy", namespace="",
+        ):
+            nodes_proxy_access = []
+        if can_read_secrets and not self._post_access_review(
+            api_host, api_port, token, verb="list", group="",
+            resource="secrets", namespace=namespace,
+        ):
+            can_read_secrets = False
+        if can_create_pods and not self._post_access_review(
+            api_host, api_port, token, verb="create", group="",
+            resource="pods", namespace=namespace,
+        ):
+            can_create_pods = False
+        if ephemeral_writes and not (
+            self._post_access_review(
+                api_host, api_port, token, verb="patch", group="",
+                resource="pods", subresource="ephemeralcontainers",
+                namespace=namespace,
+            )
+            or self._post_access_review(
+                api_host, api_port, token, verb="update", group="",
+                resource="pods", subresource="ephemeralcontainers",
+                namespace=namespace,
+            )
+        ):
+            ephemeral_writes = []
+
+        cluster_takeover = False
+        if wildcard_all:
+            cluster_takeover = all([
+                self._post_access_review(
+                    api_host, api_port, token, verb="create",
+                    group="rbac.authorization.k8s.io",
+                    resource="clusterrolebindings", namespace="",
+                ),
+                self._post_access_review(
+                    api_host, api_port, token, verb="bind",
+                    group="rbac.authorization.k8s.io", resource="clusterroles",
+                    name="cluster-admin", namespace="",
+                ),
+                self._post_access_review(
+                    api_host, api_port, token, verb="create", group="",
+                    resource="pods", namespace="kube-system",
+                ),
+                self._post_access_review(
+                    api_host, api_port, token, verb="list", group="",
+                    resource="secrets", namespace="kube-system",
+                ),
+            ])
 
         if nodes_proxy_access:
             unique_resources = sorted(set(nodes_proxy_access))
@@ -334,7 +413,7 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
                 ],
             ))
 
-        if wildcard_all:
+        if cluster_takeover:
             findings.append(Finding(
                 id="EW-K8S-005",
                 title="Service account has cluster-admin equivalent rights (verbs=*, resources=*)",
@@ -362,6 +441,8 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
                 ],
             ))
         else:
+            if wildcard_all:
+                wildcard_resources.append("namespace-scoped wildcard")
             if can_read_secrets:
                 findings.append(Finding(
                     id="EW-K8S-005-SECRETS-READ",
@@ -415,19 +496,18 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
                 findings.append(Finding(
                     id="EW-K8S-005-SENSITIVE-WRITE",
                     title=f"Service account can write sensitive resources: {', '.join(unique)}",
-                    severity=Severity.HIGH,
-                    confidence=Confidence.MEDIUM,
+                    severity=Severity.MEDIUM,
+                    confidence=Confidence.LOW,
                     category=Category.KUBERNETES,
                     evidence=(
                         f"Write verbs allowed on {', '.join(unique)} in "
                         f"namespace '{namespace}'"
                     ),
                     why_it_matters=(
-                        "Write access to RBAC objects, workloads, or service "
-                        "accounts enables persistent privilege escalation and "
-                        "is a prerequisite for the malicious-pod-deployment "
-                        "and clusterrolebinding-modification techniques in "
-                        "the Palo Alto threat catalog."
+                        "Write access to workloads or identity resources is a "
+                        "sensitive primitive, but privilege escalation depends on "
+                        "the exact verb, scope, resourceName, bind/escalate rights, "
+                        "and admission controls."
                     ),
                     remediation=(
                         "Restrict the SA's Role to read-only verbs on these "
@@ -525,6 +605,60 @@ class SelfSubjectRulesReviewCheck(BaseCheck):
         except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError):
             return None
 
+    def _post_access_review(
+        self,
+        host: str,
+        port: str,
+        token: str,
+        *,
+        verb: str,
+        group: str,
+        resource: str,
+        namespace: str,
+        subresource: str = "",
+        name: str = "",
+    ) -> bool:
+        """Ask the API server about one exact high-impact operation."""
+        url = f"https://{host}:{port}/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+        attrs = {
+            "verb": verb,
+            "group": group,
+            "version": "v1",
+            "resource": resource,
+        }
+        if namespace:
+            attrs["namespace"] = namespace
+        if subresource:
+            attrs["subresource"] = subresource
+        if name:
+            attrs["name"] = name
+        body = json.dumps({
+            "kind": "SelfSubjectAccessReview",
+            "apiVersion": "authorization.k8s.io/v1",
+            "spec": {"resourceAttributes": attrs},
+        }).encode()
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            if self._path_exists(SA_CA_PATH):
+                ctx = ssl.create_default_context(cafile=SA_CA_PATH)
+            else:
+                ctx = ssl.create_default_context()
+            with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+                data = json.loads(resp.read())
+        except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError, ssl.SSLError):
+            return False
+        status = data.get("status", {}) if isinstance(data, dict) else {}
+        return status.get("allowed") is True
+
 
 @register_check
 class AdmissionWebhookFailurePolicyCheck(BaseCheck):
@@ -536,6 +670,9 @@ class AdmissionWebhookFailurePolicyCheck(BaseCheck):
 
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
+
+        if not self.environment.allow_active_probes:
+            return findings
 
         token = self._read_file(SA_TOKEN_PATH)
         if not token:
@@ -579,6 +716,10 @@ class AdmissionWebhookFailurePolicyCheck(BaseCheck):
                     failure_policy = hook.get("failurePolicy", "Fail")
                     ns_selector = hook.get("namespaceSelector", {}) or {}
                     obj_selector = hook.get("objectSelector", {}) or {}
+                    protects_pods = self._matches_pod_writes(hook)
+                    security_relevant = protects_pods and self._looks_security_relevant(
+                        cfg_name, hook_name
+                    )
 
                     if failure_policy == "Ignore":
                         findings.append(Finding(
@@ -587,31 +728,32 @@ class AdmissionWebhookFailurePolicyCheck(BaseCheck):
                                 f"{kind} '{cfg_name}' webhook '{hook_name}' "
                                 "has failurePolicy=Ignore"
                             ),
-                            severity=Severity.HIGH,
-                            confidence=Confidence.HIGH,
+                            severity=(
+                                Severity.HIGH
+                                if kind.startswith("Validating") and security_relevant
+                                else Severity.INFO
+                            ),
+                            confidence=(
+                                Confidence.MEDIUM if security_relevant else Confidence.LOW
+                            ),
                             category=Category.KUBERNETES,
                             evidence=(
                                 f"{kind} '{cfg_name}' webhook '{hook_name}' has "
-                                "failurePolicy=Ignore. If the webhook pod is deleted "
-                                "or unreachable, ALL pod creation requests are "
-                                "admitted without policy enforcement."
+                                "failurePolicy=Ignore. A call error permits only requests "
+                                "that match this webhook's rules to continue to the "
+                                "remaining admission chain."
                             ),
                             why_it_matters=(
-                                "Admission webhooks are the primary runtime "
-                                "enforcement point for Pod Security policies "
-                                "(OPA/Gatekeeper, Kyverno, Kube-webhook-certmanager). "
-                                "failurePolicy=Ignore means that if the webhook pod is "
-                                "unavailable — due to a restart, OOM kill, or "
-                                "deliberate deletion by an attacker with pod-delete "
-                                "rights — all admission requests are approved without "
-                                "policy checks. This allows deployment of privileged "
-                                "pods, hostPath mounts, and containers running as root, "
-                                "bypassing all policy guardrails."
+                                "Fail-open is exploitable only for validating webhooks "
+                                "whose rules protect the target workload operation, when "
+                                "the attacker can also cause a webhook call failure. Other "
+                                "admission plugins, including built-in Pod Security "
+                                "Admission, continue to evaluate the request."
                             ),
                             remediation=(
-                                "Set failurePolicy: Fail for all security-relevant "
-                                "admission webhooks. Ensure webhook pods have "
-                                "PodDisruptionBudgets and are replicated."
+                                "Set failurePolicy: Fail for security-enforcing validating "
+                                "webhooks. Fail-open can remain appropriate for non-security "
+                                "mutating webhooks. Ensure critical backends are replicated."
                             ),
                             references=[
                                 "https://aquilax.ai/blog/kubernetes-admission-controller-escape",
@@ -619,15 +761,15 @@ class AdmissionWebhookFailurePolicyCheck(BaseCheck):
                             ],
                         ))
 
-                    if self._excludes_kube_system(ns_selector):
+                    if security_relevant and self._excludes_kube_system(ns_selector):
                         findings.append(Finding(
                             id="EW-K8S-007-NS-EXCLUDE-KUBE-SYSTEM",
                             title=(
                                 f"{kind} '{cfg_name}' webhook '{hook_name}' "
                                 "excludes namespace 'kube-system'"
                             ),
-                            severity=Severity.HIGH,
-                            confidence=Confidence.HIGH,
+                            severity=Severity.MEDIUM,
+                            confidence=Confidence.MEDIUM,
                             category=Category.KUBERNETES,
                             evidence=(
                                 f"{kind} '{cfg_name}' webhook '{hook_name}' "
@@ -655,7 +797,7 @@ class AdmissionWebhookFailurePolicyCheck(BaseCheck):
                             ],
                         ))
 
-                    if obj_selector and self._excludes_nodes_or_system(obj_selector):
+                    if security_relevant and obj_selector and self._excludes_nodes_or_system(obj_selector):
                         findings.append(Finding(
                             id="EW-K8S-007-OBJECTSELECTOR-EXCLUDE",
                             title=(
@@ -701,6 +843,27 @@ class AdmissionWebhookFailurePolicyCheck(BaseCheck):
                 return json.loads(resp.read())
         except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError):
             return None
+
+    @staticmethod
+    def _matches_pod_writes(hook: dict) -> bool:
+        for rule in hook.get("rules", []) or []:
+            if not isinstance(rule, dict):
+                continue
+            operations = set(rule.get("operations", []) or [])
+            resources = set(rule.get("resources", []) or [])
+            api_groups = set(rule.get("apiGroups", []) or [])
+            if operations & {"CREATE", "UPDATE", "*"} and resources & {"pods", "pods/*", "*"}:
+                if api_groups & {"", "*"}:
+                    return True
+        return False
+
+    @staticmethod
+    def _looks_security_relevant(config_name: str, hook_name: str) -> bool:
+        text = f"{config_name} {hook_name}".lower()
+        return any(token in text for token in (
+            "gatekeeper", "kyverno", "policy", "security", "secure", "pod-security",
+            "admission", "validate", "guardrail",
+        ))
 
     @staticmethod
     def _excludes_kube_system(ns_selector: dict) -> bool:

@@ -51,6 +51,31 @@ DANGEROUS_PORTS = {
 }
 
 
+def _probe_unauthenticated_service(port: int) -> str | None:
+    targets = {
+        2375: ("/_ping", b"OK"),
+        4243: ("/_ping", b"OK"),
+        8080: ("/version", b"gitVersion"),
+        10255: ("/pods", b"items"),
+        2379: ("/version", b"etcdserver"),
+    }
+    target = targets.get(port)
+    if target is None:
+        return None
+    path, expected = target
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as sock:
+            sock.sendall(
+                f"GET {path} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode()
+            )
+            data = sock.recv(65536)
+    except OSError:
+        return None
+    if b" 200 " not in data.split(b"\r\n", 1)[0] or expected not in data:
+        return None
+    return data.split(b"\r\n", 1)[0].decode("ascii", "replace")
+
+
 def find_unix_sockets(search_dirs: list[str]) -> list[str]:
     """Find UNIX socket files in specified directories."""
     sockets = []
@@ -61,7 +86,9 @@ def find_unix_sockets(search_dirs: list[str]) -> list[str]:
                     full_path = os.path.join(root, f)
                     try:
                         st = os.stat(full_path)
-                        if stat.S_ISSOCK(st.st_mode):
+                        if stat.S_ISSOCK(st.st_mode) and os.access(
+                            full_path, os.W_OK, effective_ids=True
+                        ):
                             sockets.append(full_path)
                     except OSError:
                         pass
@@ -70,7 +97,7 @@ def find_unix_sockets(search_dirs: list[str]) -> list[str]:
                     break
         except OSError:
             pass
-    return sockets
+    return sorted(set(os.path.realpath(path) for path in sockets))
 
 
 @register_check
@@ -101,9 +128,9 @@ class UnixSocketDiscoveryCheck(BaseCheck):
             if not matched:
                 other_sockets.append(sock_path)
 
-        for idx, (sock_path, runtime_name, severity) in enumerate(runtime_sockets, start=1):
+        for sock_path, runtime_name, severity in runtime_sockets:
             findings.append(Finding(
-                id=f"EW-SOCK-001.{idx}",
+                id="EW-SOCK-001",
                 title=f"{runtime_name} socket found: {sock_path}",
                 severity=severity,
                 confidence=Confidence.HIGH,
@@ -144,6 +171,9 @@ class DangerousPortsCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.allow_active_probes:
+            return findings
+
         open_ports = []
         for port, desc in DANGEROUS_PORTS.items():
             try:
@@ -152,11 +182,13 @@ class DangerousPortsCheck(BaseCheck):
                 result = sock.connect_ex(("127.0.0.1", port))
                 sock.close()
                 if result == 0:
-                    open_ports.append((port, desc))
+                    fingerprint = _probe_unauthenticated_service(port)
+                    if fingerprint:
+                        open_ports.append((port, desc, fingerprint))
             except OSError:
                 pass
 
-        for port, desc in open_ports:
+        for port, desc, fingerprint in open_ports:
             severity = Severity.HIGH if port in (2375, 10250, 8080, 4243, 2379) else Severity.MEDIUM
             findings.append(Finding(
                 id="EW-SOCK-003",
@@ -164,7 +196,10 @@ class DangerousPortsCheck(BaseCheck):
                 severity=severity,
                 confidence=Confidence.HIGH,
                 category=Category.SOCKETS,
-                evidence=f"Port {port} ({desc}) is listening on localhost",
+                evidence=(
+                    f"Port {port} ({desc}) accepted unauthenticated protocol request: "
+                    f"{fingerprint}"
+                ),
                 why_it_matters=(
                     f"Port {port} is associated with {desc}. Access to this service "
                     "may enable container escape or cluster compromise."

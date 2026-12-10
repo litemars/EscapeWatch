@@ -86,8 +86,17 @@ class DockerSocketCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        for sock_path in RUNTIME_SOCKET_PATHS:
-            if self._path_exists(sock_path):
+        seen: set[str] = set()
+        for candidate in RUNTIME_SOCKET_PATHS:
+            sock_path = os.path.realpath(candidate)
+            if sock_path in seen:
+                continue
+            seen.add(sock_path)
+            try:
+                is_socket = stat.S_ISSOCK(os.stat(sock_path).st_mode)
+            except OSError:
+                is_socket = False
+            if is_socket and os.access(sock_path, os.W_OK, effective_ids=True):
                 socket_type = "Docker" if "docker" in sock_path else "containerd/CRI"
                 findings.append(Finding(
                     id="EW-FS-001",
@@ -193,20 +202,12 @@ class SensitiveMountsCheck(BaseCheck):
                         ))
                     continue
 
-                if not _is_path_or_subpath(mp, sensitive_path):
-                    continue
-
-                # If mountinfo tells us the source root is "/" and the
-                # mountpoint equals the sensitive path, it's a real host
-                # directory mount. Otherwise require exact match — we don't
-                # want to flag every subpath of a sensitive dir once the
-                # parent has been flagged (or at all, for subpaths whose
-                # source root is "/", which means they're on the container
-                # rootfs, not from the host).
                 src_root = source_roots.get(mp)
-                if mp != sensitive_path and src_root == "/":
-                    # e.g. /etc/foo living on the container's own overlay —
-                    # not a host mount at all.
+                # The destination name does not identify the host source.  A
+                # volume can legitimately be mounted at /etc, while host /etc
+                # may be mounted at /host-config.  mountinfo's root field is
+                # the only in-container evidence of a bind's source subtree.
+                if not src_root or not _is_path_or_subpath(src_root, sensitive_path):
                     continue
 
                 if sensitive_path in reported:
@@ -222,7 +223,7 @@ class SensitiveMountsCheck(BaseCheck):
                     confidence=Confidence.MEDIUM,
                     category=Category.FILESYSTEM,
                     evidence=(
-                        f"Mount: {mount['device']} -> {mp} "
+                        f"Mount: {mount['device']}:{src_root} -> {mp} "
                         f"({'writable' if is_writable else 'read-only'})"
                     ),
                     why_it_matters=f"{desc} — exposed to the container.",
@@ -258,20 +259,26 @@ class WritableCgroupCheck(BaseCheck):
                 writable_paths.append(d)
 
         if writable_paths:
+            is_v2 = self._path_exists("/sys/fs/cgroup/cgroup.controllers")
             findings.append(Finding(
                 id="EW-FS-004",
                 title="Writable cgroup paths detected",
-                severity=Severity.HIGH,
+                severity=Severity.MEDIUM if is_v2 else Severity.HIGH,
                 confidence=Confidence.HIGH,
                 category=Category.FILESYSTEM,
                 evidence=f"Writable cgroup paths: {', '.join(writable_paths)}",
                 why_it_matters=(
-                    "Writable cgroup paths can be abused for container escape via "
-                    "release_agent or device access manipulation."
+                    "Writable cgroup paths expose host resource-control state. "
+                    "The release_agent escape applies only to cgroup v1; delegated "
+                    "cgroup v2 subtrees require separate controller-specific analysis."
                 ),
                 remediation="Mount cgroup filesystem as read-only inside the container.",
                 references=[
                     "https://blog.trailofbits.com/2019/07/19/understanding-docker-container-escapes/",
+                ],
+                prerequisites=[
+                    "a dangerous writable controller or host-scoped cgroup object",
+                    "the capability and namespace context required by that controller",
                 ],
             ))
 
@@ -385,8 +392,15 @@ class ProcMemWriteCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.is_container:
+            return findings
+
         path = "/proc/1/mem"
         if not self._path_exists(path):
+            return findings
+        if (self._read_file("/proc/2/comm") or "").strip() != "kthreadd":
+            return findings
+        if self._in_initial_user_namespace() is not True:
             return findings
 
         fd = None
@@ -581,20 +595,29 @@ class CgroupV1ReleaseAgentCheck(BaseCheck):
 
         release_agents = glob.glob("/sys/fs/cgroup/*/release_agent")
 
-        writable = [p for p in release_agents if self._path_exists(p) and self._is_writable(p)]
+        writable = []
+        for path in release_agents:
+            if not self._path_exists(path) or not self._is_writable(path):
+                continue
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            os.close(fd)
+            writable.append(path)
         present = [p for p in release_agents if self._path_exists(p)]
 
         if writable:
             findings.append(Finding(
                 id="EW-FS-008",
                 title="Writable cgroup v1 release_agent detected",
-                severity=Severity.CRITICAL,
+                severity=Severity.HIGH,
                 confidence=Confidence.HIGH,
                 category=Category.FILESYSTEM,
                 evidence=f"Writable release_agent files: {', '.join(writable)}",
                 why_it_matters=(
-                    "A writable cgroup v1 release_agent allows arbitrary command execution on "
-                    "the host. When a cgroup becomes empty, the kernel executes the program "
+                    "A writable cgroup v1 release_agent allows configuring a host-executed "
+                    "command. When a controllable child cgroup becomes empty, the kernel executes the program "
                     "specified in release_agent as root in the host's namespaces — bypassing "
                     "all container isolation (Felix Wilhelm / Trail of Bits technique)."
                 ),
@@ -606,6 +629,10 @@ class CgroupV1ReleaseAgentCheck(BaseCheck):
                 references=[
                     "https://blog.trailofbits.com/2019/07/19/understanding-docker-container-escapes/",
                     "https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2022-0492",
+                ],
+                prerequisites=[
+                    "ability to create/control a child cgroup and trigger release",
+                    "a host-visible executable path",
                 ],
             ))
         elif present:
@@ -661,7 +688,23 @@ class VarLogSymlinkEscapeCheck(BaseCheck):
         findings: list[Finding] = []
 
         var_log = "/var/log"
-        if not self._path_exists(var_log):
+        if not self.environment.is_kubernetes or not self._path_exists(var_log):
+            return findings
+        if not self._is_writable(var_log):
+            return findings
+
+        # The symlink technique is host-boundary relevant only when the node's
+        # log tree itself is shared. A path named /var/log inside an image, an
+        # emptyDir, or a PVC is not sufficient.
+        mountinfo = self._read_file("/proc/self/mountinfo") or ""
+        host_log_mount = False
+        for line in mountinfo.splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and parts[4] == var_log:
+                source_root = parts[3].rstrip("/")
+                host_log_mount = source_root == var_log or source_root.endswith(var_log)
+                break
+        if not host_log_mount:
             return findings
 
         escaping: list[tuple[str, str]] = []
@@ -816,20 +859,19 @@ class WritableHostBindMountCheck(BaseCheck):
             return findings
 
         running_as_root = os.getuid() == 0
-        nnp_off = self._no_new_privs_disabled()
+        initial_user_ns = self._in_initial_user_namespace()
 
-        if running_as_root and nnp_off:
+        if running_as_root and initial_user_ns is True:
             sev = Severity.HIGH
             posture = (
-                "container is root and no_new_privs is disabled — a SUID binary "
-                "planted here will be honored on the host's exec path"
+                "container UID 0 maps to host UID 0 — files created here can be "
+                "owned by host root"
             )
         elif running_as_root:
-            sev = Severity.MEDIUM
+            sev = Severity.LOW
             posture = (
-                "container is root — SUID binaries can be planted, but "
-                "no_new_privs may neutralize them depending on the host's "
-                "exec context"
+                "container is root but host-root identity was not confirmed; user "
+                "namespace remapping normally prevents host-root SUID ownership"
             )
         else:
             sev = Severity.LOW
@@ -855,14 +897,13 @@ class WritableHostBindMountCheck(BaseCheck):
                 "A writable directory shared between the container and the "
                 "host lets a container-root attacker create a SUID-root binary "
                 "that, when executed by any user on the host, grants them "
-                "UID 0. This is the canonical Palo Alto Unit 42 SUID escape "
-                "primitive: it requires only CAP_SETUID inside the container "
-                "and a writable shared filesystem — no kernel exploit, no "
-                "container runtime vulnerability."
+                "UID 0. This requires container UID 0 to map to host UID 0, a "
+                "host-consumed shared filesystem, and a mount whose execution "
+                "semantics do not include nosuid — but no kernel exploit."
             ),
             remediation=(
                 "Mount shared host directories with the 'nosuid' option (and "
-                "ideally 'noexec'), drop CAP_SETUID/CAP_SETGID, or run the pod "
+                "ideally 'noexec'), and run the pod "
                 "as a non-root user with a user-namespace mapping so the SUID "
                 "bit cannot be set with host-root semantics."
             ),

@@ -5,6 +5,36 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+class VerificationStatus(enum.Enum):
+    """Result of checking whether a reported primitive is operational."""
+
+    NOT_RUN = "not-run"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+    UNKNOWN = "unknown"
+    UNSUPPORTED = "unsupported"
+
+
+@dataclass
+class Verification:
+    """Exploitability validation attached to a finding."""
+
+    status: VerificationStatus = VerificationStatus.NOT_RUN
+    method: str = ""
+    detail: str = ""
+    exploit_id: str = ""
+    mutating: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "method": self.method,
+            "detail": self.detail,
+            "exploit_id": self.exploit_id or None,
+            "mutating": self.mutating,
+        }
+
+
 class Severity(enum.Enum):
     """Finding severity level."""
 
@@ -79,9 +109,15 @@ class Finding:
     why_it_matters: str
     remediation: str
     references: list[str] = field(default_factory=list)
+    prerequisites: list[str] = field(default_factory=list)
+    blocked_by: list[str] = field(default_factory=list)
+    verification: Verification = field(default_factory=Verification)
+    score_excluded_reason: str = ""
 
     @property
     def weighted_score(self) -> float:
+        if self.score_excluded_reason:
+            return 0.0
         return self.severity.weight * self.confidence.multiplier
 
     def to_dict(self) -> dict[str, Any]:
@@ -95,7 +131,27 @@ class Finding:
             "why_it_matters": self.why_it_matters,
             "remediation": self.remediation,
             "references": self.references,
+            "prerequisites": self.prerequisites,
+            "blocked_by": self.blocked_by,
+            "verification": self.verification.to_dict(),
+            "score_excluded_reason": self.score_excluded_reason or None,
             "weighted_score": self.weighted_score,
+        }
+
+
+@dataclass
+class CheckError:
+    """A check that could not produce a trustworthy answer."""
+
+    check: str
+    category: str
+    error: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "check": self.check,
+            "category": self.category,
+            "error": self.error,
         }
 
 
@@ -109,6 +165,7 @@ class EnvironmentInfo:
     is_containerd: bool = False
     is_host: bool = False
     is_rootless: bool = False
+    allow_active_probes: bool = False
     kernel_version: str = ""
     cgroup_version: str = ""
     init_process: str = ""
@@ -125,6 +182,7 @@ class EnvironmentInfo:
             "is_containerd": self.is_containerd,
             "is_host": self.is_host,
             "is_rootless": self.is_rootless,
+            "allow_active_probes": self.allow_active_probes,
             "kernel_version": self.kernel_version,
             "cgroup_version": self.cgroup_version,
             "init_process": self.init_process,
@@ -172,6 +230,9 @@ class AssessmentResult:
 
     environment: EnvironmentInfo
     findings: list[Finding] = field(default_factory=list)
+    check_count: int = 0
+    check_errors: list[CheckError] = field(default_factory=list)
+    suppressed_candidate_count: int = 0
 
     @property
     def total_score(self) -> float:
@@ -201,6 +262,10 @@ class AssessmentResult:
 
     @property
     def grade(self) -> str:
+        # A partial assessment cannot justify a hardening grade, even if the
+        # checks that did finish happened to return findings.
+        if self.check_errors:
+            return "U"
         s = self.total_score
         if s == 0:
             return "A"
@@ -223,6 +288,10 @@ class AssessmentResult:
                 "grade": self.grade,
                 "finding_count": len(self.findings),
                 "max_severity": self.max_severity.value if self.max_severity else None,
+                "checks_executed": self.check_count,
+                "checks_failed": len(self.check_errors),
+                "assessment_complete": not self.check_errors,
+                "suppressed_candidate_count": self.suppressed_candidate_count,
                 "categories": {
                     cat.value: {
                         "total_score": cs.total_score,
@@ -232,4 +301,5 @@ class AssessmentResult:
                 },
             },
             "findings": [f.to_dict() for f in self.findings],
+            "check_errors": [e.to_dict() for e in self.check_errors],
         }

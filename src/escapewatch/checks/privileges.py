@@ -81,8 +81,11 @@ class PrivilegedContainerCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.is_container:
+            return findings
+
         # Read effective capabilities
-        status = self._read_file("/proc/1/status")
+        status = self._read_self_status()
         if status:
             match = re.search(r"CapEff:\s+([0-9a-fA-F]+)", status)
             if match:
@@ -98,22 +101,28 @@ class PrivilegedContainerCheck(BaseCheck):
 
                 last_cap = _read_cap_last_cap()
                 all_cap_bits = (1 << (last_cap + 1)) - 1
+                host_cap_scope = self._in_initial_user_namespace() is True
                 if eff_val & all_cap_bits == all_cap_bits:
                     findings.append(Finding(
                         id="EW-PRIV-001",
-                        title="Privileged container detected",
-                        severity=Severity.CRITICAL,
+                        title="All Linux capabilities enabled (privileged-like configuration)",
+                        severity=Severity.HIGH if host_cap_scope else Severity.MEDIUM,
                         confidence=Confidence.HIGH,
                         category=Category.PRIVILEGES,
                         evidence=f"CapEff={match.group(1).strip()} (all capabilities)",
                         why_it_matters=(
-                            "A privileged container has full access to host devices "
-                            "and can trivially escape to the host."
+                            "All capabilities remove a major isolation layer, but do not by "
+                            "themselves prove that host devices, writable cgroups, or an "
+                            "unconfined LSM profile are available."
                         ),
                         remediation=(
                             "Remove --privileged flag. Grant only the specific "
                             "capabilities needed with --cap-add."
                         ),
+                        prerequisites=[
+                            "host device, runtime socket, writable kernel interface, or vulnerable syscall",
+                            "capabilities valid in the host user namespace",
+                        ],
                         references=[
                             "https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities",
                         ],
@@ -121,12 +130,14 @@ class PrivilegedContainerCheck(BaseCheck):
                 else:
                     # Check for dangerous individual caps
                     dangerous_found = caps & set(DANGEROUS_CAPS.keys())
+                    # These receive dedicated, better-scoped findings below.
+                    dangerous_found -= {"cap_dac_read_search", "cap_bpf"}
                     critical_found = dangerous_found & CRITICAL_CAPS
                     if critical_found:
                         findings.append(Finding(
                             id="EW-PRIV-002",
                             title="Critical Linux capabilities granted",
-                            severity=Severity.HIGH,
+                            severity=Severity.HIGH if host_cap_scope else Severity.MEDIUM,
                             confidence=Confidence.HIGH,
                             category=Category.PRIVILEGES,
                             evidence=f"Critical caps: {', '.join(sorted(critical_found))}",
@@ -158,6 +169,8 @@ class PrivilegedContainerCheck(BaseCheck):
                             ],
                         ))
 
+            if not match:
+                return findings
             capeff_hex = match.group(1).strip()
             if "cap_dac_read_search" in caps:
                 findings.append(Finding(
@@ -172,9 +185,10 @@ class PrivilegedContainerCheck(BaseCheck):
                         "directory search-permission checks across mount namespaces. "
                         "Combined with the open_by_handle_at(2) syscall (the Shocker "
                         "technique), an attacker can open any file on the host "
-                        "filesystem by raw inode number without traversing the "
-                        "container's chroot or mount namespace. This gives a "
-                        "full read (and often write) primitive over host files — "
+                        "filesystem by a valid file handle without traversing the "
+                        "container's chroot or mount namespace. This can give a "
+                        "read primitive over host files when a host-backed mount and "
+                        "discoverable file handle are available — "
                         "/etc/shadow, /root/.ssh/id_rsa, kubeconfig, cloud credentials "
                         "— without CAP_SYS_ADMIN or any kernel exploit. Shocker was "
                         "the first documented container escape via capabilities alone "
@@ -182,10 +196,14 @@ class PrivilegedContainerCheck(BaseCheck):
                     ),
                     remediation=(
                         "Drop CAP_DAC_READ_SEARCH with --cap-drop CAP_DAC_READ_SEARCH. "
-                        "Block open_by_handle_at via seccomp (it is denied by the "
-                        "default Docker seccomp profile). Never grant this capability "
+                        "Block open_by_handle_at via seccomp. Never grant this capability "
                         "to untrusted workloads."
                     ),
+                    prerequisites=[
+                        "a file descriptor for the relevant host-backed mount",
+                        "a valid/discoverable file handle",
+                        "open_by_handle_at permitted by seccomp and LSM",
+                    ],
                     references=[
                         "https://tbhaxor.com/container-breakout-part-2/",
                         "https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html",
@@ -222,6 +240,11 @@ class PrivilegedContainerCheck(BaseCheck):
                     references=[
                         "https://www.kernel.org/doc/html/latest/admin-guide/sysctl/kernel.html#unprivileged-bpf-disabled",
                         "https://www.graplsecurity.com/post/kernel-pwning-with-ebpf-a-love-story",
+                    ],
+                    prerequisites=[
+                        "a vulnerable eBPF verifier path or an unsafe attachment context",
+                        "the required BPF program type and helper are permitted",
+                        "bpf() is not blocked by seccomp or LSM",
                     ],
                 ))
 
@@ -298,7 +321,10 @@ class SeccompCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        status = self._read_file("/proc/1/status")
+        if not self.environment.is_container:
+            return findings
+
+        status = self._read_self_status()
         if status:
             match = re.search(r"Seccomp:\s+(\d)", status)
             if match:
@@ -351,7 +377,10 @@ class AppArmorCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        attr_path = "/proc/1/attr/current"
+        if not self.environment.is_container:
+            return findings
+
+        attr_path = "/proc/self/attr/current"
         content = self._read_file(attr_path)
         if content:
             profile = content.strip().rstrip("\x00")
@@ -387,6 +416,9 @@ class SELinuxCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.is_container:
+            return findings
+
         selinux_path = "/sys/fs/selinux/enforce"
         content = self._read_file(selinux_path)
         if content is not None:
@@ -421,11 +453,14 @@ class RootUserCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.is_container:
+            return findings
+
         if os.getuid() == 0:
             findings.append(Finding(
                 id="EW-PRIV-008",
                 title="Running as root (UID 0)",
-                severity=Severity.MEDIUM,
+                severity=Severity.LOW if self.environment.is_rootless else Severity.MEDIUM,
                 confidence=Confidence.HIGH,
                 category=Category.PRIVILEGES,
                 evidence=f"UID={os.getuid()}, GID={os.getgid()}",
@@ -454,7 +489,10 @@ class NoNewPrivilegesCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        status = self._read_file("/proc/1/status")
+        if not self.environment.is_container:
+            return findings
+
+        status = self._read_self_status()
         if status:
             match = re.search(r"NoNewPrivs:\s+(\d)", status)
             if match and match.group(1) == "0":

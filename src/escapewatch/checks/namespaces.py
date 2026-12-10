@@ -85,6 +85,9 @@ class HostPIDCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
+        if not self.environment.is_container:
+            return findings
+
         pid_ns_1 = read_ns_inode(1, "pid")
 
         try:
@@ -160,11 +163,14 @@ class HostNetworkCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        net_ns_1 = read_ns_inode(1, "net")
-        net_ns_2 = read_ns_inode(2, "net")   # kthreadd — always host ns
+        if not self.environment.is_container:
+            return findings
+
+        net_ns_self = read_ns_inode("self", "net")
+        net_ns_1 = read_ns_inode(1, "net")   # node init when hostPID is shared
 
         # ── Primary check: namespace inode comparison ──
-        if net_ns_1 and net_ns_2 and net_ns_1 == net_ns_2:
+        if _is_kernel_thread(2) and net_ns_self and net_ns_1 and net_ns_self == net_ns_1:
             # Collect interface list for evidence
             try:
                 ifaces = os.listdir("/sys/class/net/")
@@ -178,7 +184,7 @@ class HostNetworkCheck(BaseCheck):
                 confidence=Confidence.HIGH,
                 category=Category.NAMESPACES,
                 evidence=(
-                    f"PID 1 net ns ({net_ns_1}) == PID 2/kthreadd net ns. "
+                    f"Current task net ns ({net_ns_self}) == host PID 1 net ns. "
                     f"Interfaces: {', '.join(ifaces) or 'unknown'}"
                 ),
                 why_it_matters=(
@@ -215,7 +221,7 @@ class HostNetworkCheck(BaseCheck):
                 evidence=(
                     f"Host-only interfaces visible: {', '.join(host_ifaces)}. "
                     f"All interfaces: {', '.join(interfaces)}. "
-                    f"Net ns: {net_ns_1 or 'unknown'}"
+                    f"Net ns: {net_ns_self or 'unknown'}"
                 ),
                 why_it_matters=(
                     "Host network namespace exposes all host network interfaces, "
@@ -233,7 +239,7 @@ class HostNetworkCheck(BaseCheck):
                 category=Category.NAMESPACES,
                 evidence=(
                     f"{veth_count} veth pairs visible among {len(non_lo)} "
-                    f"non-loopback interfaces. Net ns: {net_ns_1 or 'unknown'}"
+                    f"non-loopback interfaces. Net ns: {net_ns_self or 'unknown'}"
                 ),
                 why_it_matters=(
                     "Multiple veth pairs and many interfaces suggest the container "
@@ -266,11 +272,14 @@ class HostIPCCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        ipc_ns_1 = read_ns_inode(1, "ipc")
-        ipc_ns_2 = read_ns_inode(2, "ipc")  # kthreadd — always host ns
+        if not self.environment.is_container:
+            return findings
+
+        ipc_ns_self = read_ns_inode("self", "ipc")
+        ipc_ns_1 = read_ns_inode(1, "ipc")  # node init when hostPID is shared
 
         # ── Primary: namespace inode comparison ──
-        if ipc_ns_1 and ipc_ns_2 and ipc_ns_1 == ipc_ns_2:
+        if _is_kernel_thread(2) and ipc_ns_self and ipc_ns_1 and ipc_ns_self == ipc_ns_1:
             findings.append(Finding(
                 id="EW-NS-003",
                 title="Host IPC namespace shared",
@@ -278,7 +287,7 @@ class HostIPCCheck(BaseCheck):
                 confidence=Confidence.HIGH,
                 category=Category.NAMESPACES,
                 evidence=(
-                    f"PID 1 ipc ns ({ipc_ns_1}) == PID 2/kthreadd ipc ns"
+                    f"Current task ipc ns ({ipc_ns_self}) == host PID 1 ipc ns"
                 ),
                 why_it_matters=(
                     "Host IPC namespace allows the container to access shared "
@@ -305,7 +314,7 @@ class HostIPCCheck(BaseCheck):
                         confidence=Confidence.LOW,
                         category=Category.NAMESPACES,
                         evidence=(
-                            f"IPC ns: {ipc_ns_1 or 'unknown'}, "
+                            f"IPC ns: {ipc_ns_self or 'unknown'}, "
                             f"{len(shm_entries)} entries in /dev/shm"
                         ),
                         why_it_matters=(
@@ -332,17 +341,20 @@ class HostUTSCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        uts_ns_1 = read_ns_inode(1, "uts")
-        uts_ns_2 = read_ns_inode(2, "uts")
+        if not self.environment.is_container:
+            return findings
 
-        if uts_ns_1 and uts_ns_2 and uts_ns_1 == uts_ns_2:
+        uts_ns_self = read_ns_inode("self", "uts")
+        uts_ns_1 = read_ns_inode(1, "uts")
+
+        if _is_kernel_thread(2) and uts_ns_self and uts_ns_1 and uts_ns_self == uts_ns_1:
             findings.append(Finding(
                 id="EW-NS-004",
                 title="Host UTS namespace shared",
                 severity=Severity.LOW,
                 confidence=Confidence.HIGH,
                 category=Category.NAMESPACES,
-                evidence=f"PID 1 uts ns ({uts_ns_1}) == PID 2/kthreadd uts ns",
+                evidence=f"Current task uts ns ({uts_ns_self}) == host PID 1 uts ns",
                 why_it_matters=(
                     "Sharing the host UTS namespace allows the container to read "
                     "and modify the system hostname. Some security controls "
@@ -352,7 +364,8 @@ class HostUTSCheck(BaseCheck):
                     "log-aggregation systems."
                 ),
                 remediation=(
-                    "Set hostUTS: false (Kubernetes) or do not pass --uts=host (Docker)."
+                    "Do not pass --uts=host in Docker or another OCI runtime. "
+                    "Kubernetes does not expose a standard hostUTS Pod field."
                 ),
                 references=[
                     "https://kubernetes.io/docs/concepts/security/pod-security-standards/",
@@ -373,12 +386,12 @@ class UserNamespaceAbsenceCheck(BaseCheck):
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
 
-        if os.getuid() != 0:
+        if not self.environment.is_container:
             return findings
 
         uid_map = None
         try:
-            with open("/proc/1/uid_map") as f:
+            with open("/proc/self/uid_map") as f:
                 uid_map = f.read()
         except OSError:
             return findings
@@ -386,17 +399,20 @@ class UserNamespaceAbsenceCheck(BaseCheck):
         if not uid_map or not uid_map.strip():
             return findings
 
-        first_line = uid_map.strip().splitlines()[0]
-        parts = first_line.split()
-        if len(parts) < 3:
-            return findings
-        try:
-            host_start = int(parts[1])
-            length = int(parts[2])
-        except ValueError:
-            return findings
+        root_maps_to_host_root = False
+        for line in uid_map.strip().splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            try:
+                inside, outside, length = map(int, parts[:3])
+            except ValueError:
+                continue
+            if inside == 0 and outside == 0 and length > 0:
+                root_maps_to_host_root = True
+                break
 
-        if host_start == 0 and length == 4294967295:
+        if root_maps_to_host_root:
             findings.append(Finding(
                 id="EW-NS-005",
                 title="User namespace remapping not active",
@@ -404,7 +420,7 @@ class UserNamespaceAbsenceCheck(BaseCheck):
                 confidence=Confidence.HIGH,
                 category=Category.NAMESPACES,
                 evidence=(
-                    f"/proc/1/uid_map: '{uid_map.strip()}' — UID 0 inside container "
+                    f"/proc/self/uid_map: '{uid_map.strip()}' — UID 0 inside container "
                     "maps to UID 0 on host. User namespace remapping is not active. "
                     "Container root = host root."
                 ),
@@ -422,8 +438,8 @@ class UserNamespaceAbsenceCheck(BaseCheck):
                     "Enable Kubernetes user namespaces (hostUsers: false in pod "
                     "spec, K8s >= 1.25). For Docker, use rootless mode "
                     "(`dockerd-rootless-setuptool.sh install`) or userns-remap "
-                    "in daemon.json. Kubernetes v1.33 enables user namespaces by "
-                    "default."
+                    "in daemon.json. Kubernetes v1.33 enables user-namespace support "
+                    "by default, but pods must opt in with hostUsers: false."
                 ),
                 references=[
                     "https://kubernetes.io/blog/2025/04/25/userns-enabled-by-default/",

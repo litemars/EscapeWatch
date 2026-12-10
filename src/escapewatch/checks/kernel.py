@@ -97,7 +97,7 @@ class DirtyPipeCheck(_KernelBase):
             id="EW-KERN-001",
             title=f"Kernel {version_str} vulnerable to Dirty Pipe (CVE-2022-0847)",
             severity=Severity.HIGH,
-            confidence=Confidence.HIGH,
+            confidence=Confidence.LOW,
             category=Category.KERNEL,
             evidence=(
                 f"Kernel {version_str} — vulnerable to CVE-2022-0847 (Dirty Pipe). "
@@ -125,6 +125,11 @@ class DirtyPipeCheck(_KernelBase):
                 "https://www.picussecurity.com/resource/linux-dirty-pipe-cve-2022-0847-vulnerability-exploitation-explained",
                 "https://snyk.io/blog/dirty-pipe-vulnerability-cve-2022-0847-containerized-applications/",
             ],
+            prerequisites=[
+                "the node distribution has not backported the Dirty Pipe fix",
+                "a suitable readable SUID/capability-bearing target is reachable",
+                "required pipe and splice operations are permitted",
+            ],
         ))
 
         return findings
@@ -143,13 +148,6 @@ class OverlayFSCheck(_KernelBase):
 
         version_str = self._kernel_version_string()
         parsed = _parse_kernel_version(version_str)
-
-        os_release = self._read_file("/etc/os-release") or ""
-        is_ubuntu = re.search(r"^ID=ubuntu\b", os_release, re.MULTILINE) is not None
-        ubuntu_version = ""
-        m = re.search(r'^VERSION_ID="?([\d.]+)"?', os_release, re.MULTILINE)
-        if m:
-            ubuntu_version = m.group(1)
 
         # Determine if vulnerable
         vulnerable = False
@@ -178,23 +176,21 @@ class OverlayFSCheck(_KernelBase):
         except ValueError:
             max_uns = 0
 
-        if not vulnerable:
+        if not vulnerable or not overlay_mounted or max_uns <= 0:
             return findings
 
-        confidence = Confidence.HIGH if (is_ubuntu and parsed) else Confidence.MEDIUM
+        confidence = Confidence.LOW
 
-        ubuntu_descriptor = f"Ubuntu {ubuntu_version}, " if is_ubuntu else ""
         evidence = (
-            f"{ubuntu_descriptor}kernel {version_str} — vulnerable to "
-            "GameOver(lay) (CVE-2023-2640 + CVE-2023-32629). Overlay filesystem "
-            f"is {'active' if overlay_mounted else 'not currently mounted'}. "
+            f"Kernel {version_str} is in a potentially affected upstream range. "
+            "Overlay filesystem is active and "
             f"user namespaces: max_user_namespaces={max_uns}."
         )
 
         findings.append(Finding(
             id="EW-KERN-002",
             title=f"Kernel {version_str} vulnerable to GameOver(lay) / CVE-2023-0386",
-            severity=Severity.HIGH,
+            severity=Severity.MEDIUM,
             confidence=confidence,
             category=Category.KERNEL,
             evidence=evidence,
@@ -224,6 +220,11 @@ class OverlayFSCheck(_KernelBase):
             references=[
                 "https://www.crowdstrike.com/en-us/blog/crowdstrike-discovers-new-container-exploit/",
                 "https://securitylabs.datadoghq.com/articles/overlayfs-cve-2023-0386/",
+            ],
+            prerequisites=[
+                "the host distribution has not backported the OverlayFS fix",
+                "unprivileged OverlayFS mounting is permitted in a user namespace",
+                "seccomp and LSM policy permit the required namespace and mount operations",
             ],
         ))
 
@@ -258,16 +259,12 @@ class UnprivilegedBPFCheck(BaseCheck):
                     "can load eBPF programs"
                 ),
                 why_it_matters=(
-                    "When unprivileged_bpf_disabled=0, any unprivileged process "
-                    "inside the container can load eBPF programs (socket filters, "
-                    "tracepoints, kprobes) without any capabilities. eBPF programs "
-                    "using the bpf_probe_write_user() helper can write to the "
-                    "memory of any user-space process on the host, enabling code "
-                    "injection into host daemons (sshd, cron, bash) to spawn "
-                    "reverse shells with host process privileges. Additionally, "
-                    "eBPF socket programs can intercept and manipulate network "
-                    "traffic for any socket on the same network namespace, and "
-                    "eBPF maps can be used for cross-container data exfiltration."
+                    "When unprivileged_bpf_disabled=0, unprivileged tasks can use "
+                    "the subset of eBPF program types and helpers permitted by the "
+                    "kernel. This materially increases kernel attack surface, but "
+                    "does not itself grant tracing attachments or arbitrary writes "
+                    "to unrelated host processes; those require additional "
+                    "capabilities or a verifier vulnerability."
                 ),
                 remediation=(
                     "Set kernel.unprivileged_bpf_disabled=1 or 2 via sysctl. Add "
@@ -343,7 +340,7 @@ class IoUringUAFCheck(_KernelBase):
             id="EW-KERN-004",
             title=f"Kernel {version_str} vulnerable to io_uring UAF (CVE-2023-6817 / CVE-2024-0582)",
             severity=Severity.HIGH,
-            confidence=Confidence.HIGH,
+            confidence=Confidence.MEDIUM,
             category=Category.KERNEL,
             evidence=(
                 f"Kernel {version_str} — vulnerable to io_uring use-after-free. "
@@ -367,7 +364,7 @@ class IoUringUAFCheck(_KernelBase):
                 "Upgrade the host kernel to >= 6.6.14 or >= 6.7. On Ubuntu: "
                 "`apt-get update && apt-get upgrade linux-image-generic`. "
                 "On RHEL 9: `dnf update kernel`. As a temporary mitigation, "
-                "block the io_uring syscall via seccomp "
+                "block the io_uring syscalls via seccomp "
                 "(add SCMP_SYS(io_uring_setup), io_uring_enter, io_uring_register "
                 "to the deny list). Docker's default seccomp profile blocks "
                 "io_uring — ensure it is not disabled with --security-opt seccomp=unconfined."
@@ -376,6 +373,10 @@ class IoUringUAFCheck(_KernelBase):
                 "https://www.cvedetails.com/cve/CVE-2023-6817/",
                 "https://www.cvedetails.com/cve/CVE-2024-0582/",
                 "https://github.com/ysanatomic/io_uring_LPE-CVE-2024-0582",
+            ],
+            prerequisites=[
+                "the node distribution has not backported the io_uring fix",
+                "io_uring_setup, io_uring_enter, and io_uring_register are permitted",
             ],
         ))
 

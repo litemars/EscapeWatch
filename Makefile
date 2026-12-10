@@ -1,30 +1,34 @@
-.PHONY: install clean build-binary run run-json run-sarif
+.PHONY: install clean build-binary run run-json run-sarif test
 
 install:
 	pip3 install .
 
+test:
+	PYTHONPATH=src python3 -m unittest discover -s tests -v
+
 run:
-	python3 -m escapewatch.cli
+	PYTHONPATH=src python3 -m escapewatch.cli
 
 run-json:
-	python3 -m escapewatch.cli --format json
+	PYTHONPATH=src python3 -m escapewatch.cli --format json
 
 run-sarif:
-	python3 -m escapewatch.cli --format sarif
+	PYTHONPATH=src python3 -m escapewatch.cli --format sarif
 
 run-compact:
-	python3 -m escapewatch.cli --format compact
+	PYTHONPATH=src python3 -m escapewatch.cli --format compact
 
 run-ci:
-	python3 -m escapewatch.cli --ci --fail-on high --format json
+	PYTHONPATH=src python3 -m escapewatch.cli --ci --fail-on high --format json
 
 sample-outputs:
-	python3 -m escapewatch.cli --format json --output examples/sample_report.json
-	python3 -m escapewatch.cli --format sarif --output examples/sample_report.sarif
+	PYTHONPATH=src python3 -m escapewatch.cli --format json --output examples/sample_report.json
+	PYTHONPATH=src python3 -m escapewatch.cli --format sarif --output examples/sample_report.sarif
 
 build-binary:
 	pip3 install pyinstaller
 	python3 -m PyInstaller --onefile \
+		--paths src \
 		--name escapewatch \
 		--distpath dist/ \
 		src/escapewatch/cli.py

@@ -94,10 +94,20 @@ class TerminalFormatter:
             f"Grade: [{grade_color}]{result.grade}[/{grade_color}]  "
             f"Findings: [bold]{len(result.findings)}[/bold]"
         )
+        if result.check_errors or result.suppressed_candidate_count:
+            console.print(
+                f"  Checks failed: {len(result.check_errors)}  "
+                f"Candidates suppressed: {result.suppressed_candidate_count}"
+            )
         console.print()
 
         if not result.findings:
-            console.print("  [bold green]No escape-risk findings detected.[/bold green]")
+            if result.check_errors:
+                console.print("  [bold red]Assessment incomplete; no security verdict was produced.[/bold red]")
+            elif result.suppressed_candidate_count:
+                console.print("  No operationally confirmed escape-risk findings detected.")
+            else:
+                console.print("  [bold green]No escape-risk findings detected.[/bold green]")
             console.print()
             return console.export_text()
 
@@ -128,6 +138,13 @@ class TerminalFormatter:
                 f"Score: {f.weighted_score:.0f}"
             )
             console.print(f"     Evidence: {f.evidence}")
+            if f.verification.status.value != "not-run":
+                console.print(
+                    f"     Validation: {f.verification.status.value} — "
+                    f"{f.verification.method}: {f.verification.detail}"
+                )
+            if f.score_excluded_reason:
+                console.print(f"     Scoring: excluded ({f.score_excluded_reason})")
             if not self.compact:
                 console.print(f"     Impact: {f.why_it_matters}")
                 console.print(f"     Fix: {f.remediation}")
@@ -161,10 +178,20 @@ class TerminalFormatter:
             f"Grade: {result.grade}  "
             f"Findings: {len(result.findings)}"
         )
+        if result.check_errors or result.suppressed_candidate_count:
+            lines.append(
+                f"  Checks failed: {len(result.check_errors)}  "
+                f"Candidates suppressed: {result.suppressed_candidate_count}"
+            )
         lines.append("")
 
         if not result.findings:
-            lines.append("  No escape-risk findings detected.")
+            if result.check_errors:
+                lines.append("  Assessment incomplete; no security verdict was produced.")
+            elif result.suppressed_candidate_count:
+                lines.append("  No operationally confirmed escape-risk findings detected.")
+            else:
+                lines.append("  No escape-risk findings detected.")
             lines.append("")
             return "\n".join(lines)
 
@@ -180,6 +207,13 @@ class TerminalFormatter:
                 f"Score: {f.weighted_score:.0f}"
             )
             lines.append(f"     Evidence: {f.evidence}")
+            if f.verification.status.value != "not-run":
+                lines.append(
+                    f"     Validation: {f.verification.status.value} — "
+                    f"{f.verification.method}: {f.verification.detail}"
+                )
+            if f.score_excluded_reason:
+                lines.append(f"     Scoring: excluded ({f.score_excluded_reason})")
             if not self.compact:
                 lines.append(f"     Impact: {f.why_it_matters}")
                 lines.append(f"     Fix: {f.remediation}")

@@ -51,6 +51,61 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable colored output",
     )
+    parser.add_argument(
+        "--verify",
+        choices=["safe", "exploit"],
+        help=(
+            "Validate findings operationally. 'safe' uses non-mutating probes; "
+            "'exploit' may create/delete a disposable container or Pod and a "
+            "temporary host /tmp marker"
+        ),
+    )
+    parser.add_argument(
+        "--active",
+        action="store_true",
+        help="Allow non-mutating network/API probes that may create server audit logs",
+    )
+    parser.add_argument(
+        "--confirmed-only",
+        action="store_true",
+        help="Report only findings whose operational validation succeeded",
+    )
+    parser.add_argument(
+        "--include-candidates",
+        action="store_true",
+        help="In CI mode, include unverified posture candidates in the threshold",
+    )
+    parser.add_argument(
+        "--exploit-image",
+        default="",
+        help="Existing shell-capable image used by disposable exploit proofs",
+    )
+    parser.add_argument(
+        "--verify-id",
+        action="append",
+        default=[],
+        metavar="FINDING_ID",
+        help="Validate only this finding ID (can be repeated)",
+    )
+    parser.add_argument(
+        "--payload-command",
+        default="",
+        help=(
+            "With a Docker/Kubernetes exploit proof, execute this command as host UID 0 "
+            "through the mounted node root and include its output in validation details"
+        ),
+    )
+    parser.add_argument(
+        "--verify-timeout",
+        type=float,
+        default=5,
+        help="Per-validation timeout in seconds; exploit proofs enforce a minimum of 30/60",
+    )
+    parser.add_argument(
+        "--allow-mutating-exploits",
+        action="store_true",
+        help="Required with --verify exploit; permits disposable runtime/cluster resources",
+    )
     return parser
 
 
@@ -61,6 +116,13 @@ def severity_from_str(s: str) -> Severity:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.verify == "exploit" and not args.allow_mutating_exploits:
+        parser.error("--verify exploit requires --allow-mutating-exploits")
+    if args.payload_command and args.verify != "exploit":
+        parser.error("--payload-command requires --verify exploit")
+    if args.verify_timeout <= 0:
+        parser.error("--verify-timeout must be positive")
 
     # Import here to avoid import-time side effects
     from escapewatch.runner import run_assessment
@@ -74,7 +136,29 @@ def main(argv: list[str] | None = None) -> int:
         categories = [Category(c) for c in args.category]
 
     # Run assessment
-    result = run_assessment(categories=categories)
+    # CI defaults to safe operational validation so weak version/name-only
+    # candidates cannot fail a build. Use --include-candidates for the legacy
+    # posture-only threshold behavior.
+    verification_mode = args.verify
+    confirmed_only = args.confirmed_only
+    if args.verify_id and not verification_mode:
+        verification_mode = "safe"
+    if args.ci and not args.include_candidates:
+        verification_mode = verification_mode or "safe"
+        confirmed_only = True
+    if confirmed_only and not verification_mode:
+        verification_mode = "safe"
+
+    result = run_assessment(
+        categories=categories,
+        verification_mode=verification_mode,
+        confirmed_only=confirmed_only,
+        exploit_image=args.exploit_image,
+        active=args.active,
+        verification_ids=set(args.verify_id) or None,
+        verification_timeout=args.verify_timeout,
+        payload_command=args.payload_command,
+    )
 
     # Format output
     if args.format == "json":
@@ -99,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # CI mode exit code
     if args.ci:
+        if result.check_errors:
+            sys.stderr.write(
+                f"CI ERROR: assessment incomplete ({len(result.check_errors)} check error(s))\n"
+            )
+            return 2
         threshold = severity_from_str(args.fail_on)
         severity_order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.INFO]
         threshold_idx = severity_order.index(threshold)

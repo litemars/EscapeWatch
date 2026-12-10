@@ -2,26 +2,48 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 
 from escapewatch.checks.base import BaseCheck, register_check
 from escapewatch.checks.namespaces import read_ns_inode
 from escapewatch.models import Category, Confidence, Finding, Severity
 
-_VERSION_RE = re.compile(rb"(\d+\.\d+\.\d+(?:-rc\.\d+)?)")
-_RUNC_RE = re.compile(rb"runc[\s-]?version[\s\":]+(\d+\.\d+\.\d+(?:-rc\.\d+)?)", re.IGNORECASE)
-_GENERIC_VER_RE = re.compile(
-    rb"version[\s\":=]+(\d+\.\d+\.\d+(?:-rc\.\d+)?)", re.IGNORECASE
-)
+_SEMVER_BYTES = rb"v?(\d+\.\d+\.\d+(?:-rc\.\d+)?)"
+_NAMED_VERSION_RES = {
+    "runc": re.compile(rb"\brunc(?:[ -]version)?[\s\":=]+" + _SEMVER_BYTES, re.IGNORECASE),
+    "containerd": re.compile(rb"\bcontainerd(?:[ -]version)?[\s\":=]+" + _SEMVER_BYTES, re.IGNORECASE),
+    "crio": re.compile(rb"\bcri-?o(?:[ -]version)?[\s\":=]+" + _SEMVER_BYTES, re.IGNORECASE),
+    "buildkit": re.compile(rb"\bbuildkitd?(?:[ -]version)?[\s\":=]+" + _SEMVER_BYTES, re.IGNORECASE),
+}
 
 
-def _scan_binary_for_version(path: str, max_bytes: int = 8192) -> str | None:
-    """Scan the start of a binary for a SemVer-like version string."""
+def _scan_binary_for_version(
+    path: str, binary_names: list[str], max_bytes: int = 64 * 1024 * 1024
+) -> str | None:
+    """Find a runtime-prefixed version string in a binary.
+
+    Generic SemVer strings are intentionally ignored: Go and libc versions in
+    a runtime binary are not the runtime's release and caused confident CVE
+    false positives in the old implementation.
+    """
     try:
         with open(path, "rb") as f:
             data = f.read(max_bytes)
     except OSError:
         return None
-    for regex in (_RUNC_RE, _GENERIC_VER_RE, _VERSION_RE):
+    runtime_key = ""
+    if "runc" in binary_names:
+        runtime_key = "runc"
+    elif "containerd" in binary_names:
+        runtime_key = "containerd"
+    elif "crio" in binary_names or "cri-o" in binary_names:
+        runtime_key = "crio"
+    elif "buildkitd" in binary_names or "buildctl" in binary_names:
+        runtime_key = "buildkit"
+    regex = _NAMED_VERSION_RES.get(runtime_key)
+    if not regex:
+        return None
+    for regex in (regex,):
         m = regex.search(data)
         if m:
             try:
@@ -36,6 +58,13 @@ def _read_runtime_version(binary_names: list[str]) -> tuple[str | None, str | No
 
     Returns (version, binary_path) — either may be None.
     """
+    try:
+        with open("/proc/2/comm") as f:
+            if f.read().strip() != "kthreadd":
+                return (None, None)
+    except OSError:
+        return (None, None)
+
     binary_path: str | None = None
     try:
         entries = os.listdir("/proc")
@@ -50,15 +79,39 @@ def _read_runtime_version(binary_names: list[str]) -> tuple[str | None, str | No
             target = os.readlink(exe_path)
         except OSError:
             continue
-        target_lower = target.lower()
-        if not any(name in target_lower for name in binary_names):
+        basename = os.path.basename(target).lower()
+        if basename not in binary_names:
             continue
         binary_path = target
+        # Exact runtime executables expose a read-only version action. This is
+        # more authoritative than scraping unrelated SemVer strings from Go
+        # dependencies in the ELF.
+        try:
+            proc = subprocess.run(
+                [exe_path, "--version"],
+                capture_output=True,
+                timeout=2,
+                check=False,
+            )
+            output = proc.stdout + proc.stderr
+            if any(name.encode() in output.lower() for name in binary_names):
+                match = re.search(_SEMVER_BYTES, output)
+                if match:
+                    return (match.group(1).decode("ascii", "replace"), binary_path)
+        except (OSError, subprocess.SubprocessError):
+            pass
         # Try cmdline arg-based scan first
         try:
             with open(f"/proc/{entry}/cmdline", "rb") as f:
                 cmdline = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
-            for regex in (_RUNC_RE, _GENERIC_VER_RE, _VERSION_RE):
+            regexes = [
+                regex for key, regex in _NAMED_VERSION_RES.items()
+                if ((key == "runc" and "runc" in binary_names)
+                    or (key == "containerd" and "containerd" in binary_names)
+                    or (key == "crio" and ("crio" in binary_names or "cri-o" in binary_names))
+                    or (key == "buildkit" and ("buildkitd" in binary_names or "buildctl" in binary_names)))
+            ]
+            for regex in regexes:
                 m = regex.search(cmdline.encode("utf-8"))
                 if m:
                     return (m.group(1).decode("ascii", "replace"), binary_path)
@@ -66,30 +119,11 @@ def _read_runtime_version(binary_names: list[str]) -> tuple[str | None, str | No
             pass
         # Read the binary itself
         try:
-            version = _scan_binary_for_version(exe_path)
+            version = _scan_binary_for_version(exe_path, binary_names)
         except OSError:
             version = None
         if version:
             return (version, binary_path)
-
-    # Fallback: look at common install paths
-    common_paths = [
-        "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin",
-        "/usr/libexec", "/sbin", "/bin",
-    ]
-    for d in common_paths:
-        try:
-            entries = os.listdir(d)
-        except OSError:
-            continue
-        for f in entries:
-            f_lower = f.lower()
-            if f_lower in binary_names:
-                full = os.path.join(d, f)
-                binary_path = full
-                ver = _scan_binary_for_version(full)
-                if ver:
-                    return (ver, full)
 
     return (None, binary_path)
 
@@ -97,7 +131,7 @@ def _read_runtime_version(binary_names: list[str]) -> tuple[str | None, str | No
 def _parse_semver(version: str) -> tuple[int, int, int, int] | None:
     """Parse a SemVer (with optional -rc.N) into (maj, min, patch, rc).
 
-    rc=0 means stable release; rc=N (1..) means rc.N (sorts before stable).
+    rc=0 means stable release; rc=-(N+1) means rc.N (sorts before stable).
     Returns None on parse failure.
     """
     m = re.match(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", version.strip())
@@ -107,7 +141,7 @@ def _parse_semver(version: str) -> tuple[int, int, int, int] | None:
         major = int(m.group(1))
         minor = int(m.group(2))
         patch = int(m.group(3))
-        rc = int(m.group(4)) if m.group(4) else 0
+        rc = -(int(m.group(4)) + 1) if m.group(4) is not None else 0
     except ValueError:
         return None
     return (major, minor, patch, rc)
@@ -120,8 +154,8 @@ def _ver_lt(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
     if (am, an, ap) != (bm, bn, bp):
         return (am, an, ap) < (bm, bn, bp)
     # same triplet: rc=0 (stable) is greater than any rc>0
-    a_key = (1, 0) if arc == 0 else (0, arc)
-    b_key = (1, 0) if brc == 0 else (0, brc)
+    a_key = (1, 0) if arc == 0 else (0, -arc - 1)
+    b_key = (1, 0) if brc == 0 else (0, -brc - 1)
     return a_key < b_key
 
 
@@ -193,13 +227,13 @@ class RuncVersionCVE2024Check(BaseCheck):
         elif binary_path:
             findings.append(Finding(
                 id="EW-RT-001",
-                title="runc detected but version unreadable (assume vulnerable)",
-                severity=Severity.MEDIUM,
+                title="runc detected but version unreadable (manual inventory required)",
+                severity=Severity.INFO,
                 confidence=Confidence.LOW,
                 category=Category.RUNTIME,
                 evidence=(
                     f"runc binary detected at {binary_path} but version could "
-                    "not be read (assume vulnerable to CVE-2024-21626)"
+                    "not be read; no CVE applicability decision was made"
                 ),
                 why_it_matters=(
                     "runc was detected on this host but its version could not "
@@ -227,9 +261,11 @@ class RuncVersion2025Check(BaseCheck):
     category = Category.RUNTIME
 
     VULN_RANGES = [
-        ((1, 2, 0, 0), (1, 2, 8, 0)),
-        ((1, 3, 0, 0), (1, 3, 3, 0)),
-        ((1, 4, 0, 0), (1, 4, 0, 3)),  # 1.4.0-rc.0 .. 1.4.0-rc.3 exclusive
+        # Combined applicability: 31133/52881 affected all known old runc;
+        # old unsupported branches did not receive patches.
+        ((0, 0, 0, 0), (1, 2, 8, 0)),
+        ((1, 3, 0, -2), (1, 3, 3, 0)),  # rc.1 through 1.3.2
+        ((1, 4, 0, -2), (1, 4, 0, -4)),  # rc.1 through rc.2
     ]
 
     def run(self) -> list[Finding]:
@@ -246,7 +282,7 @@ class RuncVersion2025Check(BaseCheck):
                 findings.append(Finding(
                     id="EW-RT-002",
                     title="runc detected but version unreadable (cannot rule out 2025 trinity)",
-                    severity=Severity.MEDIUM,
+                    severity=Severity.INFO,
                     confidence=Confidence.LOW,
                     category=Category.RUNTIME,
                     evidence=(
@@ -392,7 +428,7 @@ class ContainerdAbstractSocketCheck(BaseCheck):
             findings.append(Finding(
                 id="EW-RT-003",
                 title="containerd detected but version unreadable",
-                severity=Severity.HIGH,
+                severity=Severity.INFO,
                 confidence=Confidence.LOW,
                 category=Category.RUNTIME,
                 evidence=(
@@ -494,7 +530,7 @@ class CRIOVersionCheck(BaseCheck):
             findings.append(Finding(
                 id="EW-RT-004",
                 title="CRI-O present but version unreadable",
-                severity=Severity.MEDIUM,
+                severity=Severity.INFO,
                 confidence=Confidence.MEDIUM,
                 category=Category.RUNTIME,
                 evidence=(
@@ -585,7 +621,7 @@ class BuildKitVersionCheck(BaseCheck):
             findings.append(Finding(
                 id="EW-RT-005",
                 title="BuildKit detected but version unreadable",
-                severity=Severity.MEDIUM,
+                severity=Severity.INFO,
                 confidence=Confidence.MEDIUM,
                 category=Category.RUNTIME,
                 evidence=(
@@ -670,7 +706,7 @@ class RuncCVE20195736Check(BaseCheck):
             findings.append(Finding(
                 id="EW-RT-006",
                 title="runc detected but version unreadable (cannot rule out CVE-2019-5736)",
-                severity=Severity.MEDIUM,
+                severity=Severity.INFO,
                 confidence=Confidence.LOW,
                 category=Category.RUNTIME,
                 evidence=(
@@ -757,7 +793,7 @@ class RuncCVE202130465Check(BaseCheck):
             findings.append(Finding(
                 id="EW-RT-007",
                 title="runc detected but version unreadable (cannot rule out CVE-2021-30465)",
-                severity=Severity.MEDIUM,
+                severity=Severity.INFO,
                 confidence=Confidence.LOW,
                 category=Category.RUNTIME,
                 evidence=(

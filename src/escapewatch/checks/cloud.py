@@ -13,7 +13,7 @@ from escapewatch.models import Category, Confidence, Finding, Severity
 # Keywords that suggest sensitive content in environment variables
 SENSITIVE_KEYWORDS = [
     "password", "passwd", "secret", "token", "api_key", "apikey",
-    "access_key", "private_key", "aws_secret", "auth", "credential",
+    "access_key", "private_key", "aws_secret", "credential",
     "database_url", "db_pass", "connection_string", "jwt",
     "encryption_key", "signing_key", "client_secret",
 ]
@@ -36,7 +36,11 @@ def redact_value(value: str) -> str:
 def is_sensitive_key(key: str) -> bool:
     """Check if an environment variable key suggests sensitive content."""
     key_lower = key.lower()
-    return any(kw in key_lower for kw in SENSITIVE_KEYWORDS)
+    tokens = set(filter(None, re.split(r"[^a-z0-9]+", key_lower)))
+    return any(
+        kw in key_lower if "_" in kw else kw in tokens
+        for kw in SENSITIVE_KEYWORDS
+    )
 
 
 @register_check
@@ -49,6 +53,9 @@ class CloudMetadataCheck(BaseCheck):
 
     def run(self) -> list[Finding]:
         findings: list[Finding] = []
+
+        if not self.environment.allow_active_probes:
+            return findings
 
         for ip, desc in METADATA_ENDPOINTS.items():
             try:
@@ -67,18 +74,15 @@ class CloudMetadataCheck(BaseCheck):
                         imds_note = " (IMDSv1 active — credentials accessible without token)"
                         findings.append(Finding(
                             id="EW-CLOUD-002",
-                            title="AWS IMDSv1 active — credentials accessible without token",
-                            severity=Severity.CRITICAL,
+                            title="AWS IMDSv1 tokenless metadata access is active",
+                            severity=Severity.HIGH,
                             confidence=Confidence.HIGH,
                             category=Category.CLOUD,
                             evidence=imds_evidence,
                             why_it_matters=(
-                                "IMDSv1 allows any process in the container — or any "
-                                "SSRF vulnerability in the workload — to retrieve IAM "
-                                "role credentials (access key, secret, session token) "
-                                "from the metadata service without authentication. "
-                                "These credentials can be used to authenticate to AWS "
-                                "APIs and escalate to full account compromise."
+                                "IMDSv1 permits tokenless metadata requests. Credential "
+                                "impact depends on whether an instance profile is attached "
+                                "and on that role's IAM permissions."
                             ),
                             remediation=(
                                 "Set HttpTokens=required on the EC2 instance metadata "
@@ -114,7 +118,7 @@ class CloudMetadataCheck(BaseCheck):
                 findings.append(Finding(
                     id="EW-CLOUD-001",
                     title=f"Cloud metadata endpoint reachable: {ip}",
-                    severity=Severity.HIGH,
+                    severity=Severity.MEDIUM,
                     confidence=Confidence.HIGH,
                     category=Category.CLOUD,
                     evidence=f"{desc} at {ip}:80 is reachable{imds_note}",
@@ -148,9 +152,8 @@ class CloudMetadataCheck(BaseCheck):
                 if resp.status == 200:
                     return (
                         "v1",
-                        "AWS IMDSv1 active: unauthenticated GET "
-                        "/latest/meta-data/ returned HTTP 200. IAM role "
-                        "credentials accessible without session token.",
+                        "AWS metadata: unauthenticated GET /latest/meta-data/ "
+                        "returned HTTP 200; an IAM role was not yet confirmed.",
                     )
                 return (
                     "v2",
@@ -158,7 +161,8 @@ class CloudMetadataCheck(BaseCheck):
                     f"HTTP {resp.status}. Session token required.",
                 )
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
+            server = (e.headers.get("Server", "") if e.headers else "").lower()
+            if e.code in (401, 403) and "ec2" in server:
                 return (
                     "v2",
                     f"AWS IMDSv2 enforced: unauthenticated GET returned "
@@ -183,7 +187,7 @@ class EnvironmentSecretsCheck(BaseCheck):
         sensitive_vars = []
         for key, value in os.environ.items():
             if is_sensitive_key(key) and value:
-                sensitive_vars.append(f"{key}={redact_value(value)}")
+                sensitive_vars.append(key)
 
         if sensitive_vars:
             # Cap the evidence to avoid excessively long output
@@ -226,7 +230,6 @@ class MountedSecretsCheck(BaseCheck):
         findings: list[Finding] = []
 
         secret_paths = [
-            "/var/run/secrets",
             "/etc/kubernetes/pki",
             "/etc/ssl/private",
             "/root/.ssh",
@@ -237,8 +240,25 @@ class MountedSecretsCheck(BaseCheck):
 
         found = []
         for sp in secret_paths:
-            if self._path_exists(sp):
-                found.append(sp)
+            try:
+                if os.path.isfile(sp) and os.path.getsize(sp) > 0 and os.access(
+                    sp, os.R_OK, effective_ids=True
+                ):
+                    found.append(sp)
+                elif os.path.isdir(sp):
+                    for root, _dirs, files in os.walk(sp):
+                        readable = [
+                            os.path.join(root, name) for name in files[:20]
+                            if os.access(os.path.join(root, name), os.R_OK, effective_ids=True)
+                            and os.path.getsize(os.path.join(root, name)) > 0
+                        ]
+                        if readable:
+                            found.append(sp)
+                            break
+                        if root[len(sp):].count(os.sep) >= 2:
+                            break
+            except OSError:
+                continue
 
         if found:
             findings.append(Finding(
@@ -274,10 +294,12 @@ class ProcessEnvironCheck(BaseCheck):
         findings: list[Finding] = []
 
         exposed_pids: list[str] = []
+        scanned = 0
         try:
             for entry in os.listdir("/proc"):
                 if not entry.isdigit() or entry == "1":
                     continue
+                scanned += 1
                 environ_path = f"/proc/{entry}/environ"
                 content = self._read_file(environ_path)
                 if content:
@@ -289,7 +311,7 @@ class ProcessEnvironCheck(BaseCheck):
                                 exposed_pids.append(entry)
                                 break
                 # Only check first 20 processes to keep runtime reasonable
-                if len(exposed_pids) >= 5:
+                if len(exposed_pids) >= 5 or scanned >= 20:
                     break
         except OSError:
             pass

@@ -15,6 +15,11 @@ def detect_environment() -> EnvironmentInfo:
     env.kernel_version = platform.release()
     env.hostname = platform.node()
 
+    if platform.system() != "Linux":
+        env.is_host = True
+        env.runtime_hints.append("Unsupported non-Linux platform")
+        return env
+
     _detect_container(env)
     _detect_cgroup_version(env)
     _detect_init_process(env)
@@ -147,9 +152,11 @@ def _detect_namespaces(env: EnvironmentInfo) -> None:
 def _detect_runtime(env: EnvironmentInfo) -> None:
     """Additional runtime detection via environment."""
     if os.environ.get("container") == "docker":
+        env.is_container = True
         env.is_docker = True
         env.runtime_hints.append("container=docker in env")
     if os.environ.get("container") == "containerd":
+        env.is_container = True
         env.is_containerd = True
         env.runtime_hints.append("container=containerd in env")
 
@@ -165,16 +172,17 @@ def _detect_rootless(env: EnvironmentInfo) -> None:
     """
     # Check for user namespace remapping first — this is the canonical
     # rootless indicator and works regardless of the UID inside the container.
-    uid_map = Path("/proc/1/uid_map")
+    uid_map = Path("/proc/self/uid_map")
     if uid_map.exists():
         try:
             text = uid_map.read_text().strip()
             # In a user namespace remap, the mapping won't be identity "0 0 4294967295"
-            parts = text.split()
-            if len(parts) >= 3 and parts[0] == "0" and parts[1] != "0":
-                env.is_rootless = True
-                env.runtime_hints.append("User namespace UID remapping detected")
-                return
+            for line in text.splitlines():
+                parts = line.split()
+                if len(parts) >= 3 and parts[0] == "0" and parts[1] != "0":
+                    env.is_rootless = True
+                    env.runtime_hints.append("User namespace UID remapping detected")
+                    return
         except OSError:
             pass
 

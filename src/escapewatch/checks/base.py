@@ -70,24 +70,39 @@ class BaseCheck(abc.ABC):
             return False
 
     def _is_writable(self, path: str) -> bool:
-        """Check if a path is writable without modifying it.
+        """Check if the current task can write without changing the target.
 
-        os.access(W_OK) checks DAC permissions against the real UID, but UID 0
-        bypasses DAC entirely — so as root it returns True for almost any path
-        regardless of its mode, producing false-positive "writable" findings.
-        For root, the only thing that actually gates a write is whether the
-        backing mount is read-only, so we consult the mount flags instead.
+        Mount flags and DAC/capability checks are independent.  In particular,
+        root in a container may have CAP_DAC_OVERRIDE removed or be mapped by a
+        user namespace, so an rw superblock alone is not proof of writability.
         """
         import os
 
-        if os.geteuid() != 0:
-            return os.access(path, os.W_OK)
-
         ro = self._is_on_readonly_mount(path)
-        if ro is None:
-            # Could not determine the backing mount — fall back to os.access.
-            return os.access(path, os.W_OK)
-        return not ro
+        if ro is True:
+            return False
+        return os.access(path, os.W_OK, effective_ids=True)
+
+    def _read_self_status(self) -> str | None:
+        """Return the status for the task that is actually running the scan."""
+        return self._read_file("/proc/self/status")
+
+    def _in_initial_user_namespace(self) -> bool | None:
+        """Whether this task's UID 0 is mapped to UID 0 in the parent namespace."""
+        text = self._read_file("/proc/self/uid_map")
+        if not text:
+            return None
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            try:
+                inside, outside, length = map(int, parts[:3])
+            except ValueError:
+                continue
+            if inside == 0 and length > 0:
+                return outside == 0
+        return None
 
     def _is_on_readonly_mount(self, path: str) -> bool | None:
         """Return True/False if `path`'s backing mount is read-only, else None.

@@ -50,21 +50,25 @@ class SARIFFormatter:
                 "driver": {
                     "name": "escapewatch",
                     "version": __version__,
-                    "informationUri": "https://github.com/escapewatch/escapewatch",
+                    "informationUri": "https://github.com/litemars/escapewatch",
                     "rules": rules,
                 },
             },
             "results": results,
             "invocations": [
                 {
-                    "executionSuccessful": True,
+                    "executionSuccessful": not bool(result.check_errors),
                     "properties": {
                         "environment": result.environment.to_dict(),
                         "summary": {
                             "totalScore": result.total_score,
                             "grade": result.grade,
                             "findingCount": len(result.findings),
+                            "checksExecuted": result.check_count,
+                            "checksFailed": len(result.check_errors),
+                            "suppressedCandidateCount": result.suppressed_candidate_count,
                         },
+                        "checkErrors": [e.to_dict() for e in result.check_errors],
                     },
                 }
             ],
@@ -131,5 +135,8 @@ class SARIFFormatter:
                 "category": finding.category.value,
                 "weightedScore": finding.weighted_score,
                 "remediation": finding.remediation,
+                "verification": finding.verification.to_dict(),
+                "prerequisites": finding.prerequisites,
+                "blockedBy": finding.blocked_by,
             },
         }
