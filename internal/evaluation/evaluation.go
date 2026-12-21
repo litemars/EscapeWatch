@@ -1,7 +1,6 @@
 // Package evaluation runs the read-only assessment pipeline: detect the
 // environment, select applicable checks within the active mode, evaluate them
-// without side effects, and aggregate findings, scores, and grade. It mirrors
-// the Python reference runner (src/escapewatch/runner.py).
+// without side effects, and aggregate findings, scores, and grade.
 package evaluation
 
 import (
@@ -151,7 +150,7 @@ func Run(src evidence.Source, opts Options) Result {
 	}
 	for _, c := range checks.Default() {
 		// On a node, container-boundary checks do not apply; keep only
-		// runtime/kernel categories, as the Python reference does.
+		// runtime/kernel categories.
 		if env.IsHost && c.Category() != findings.CatRuntime && c.Category() != findings.CatKernel {
 			continue
 		}

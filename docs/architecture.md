@@ -1,28 +1,25 @@
-# Python-to-Go migration
+# Architecture & design notes
 
-Per the roadmap, EscapeWatch is migrating from Python to Go. Go is the target
-implementation; the Python package under `src/escapewatch/` is retained as the
-**behavioral reference** until the migration gates are met, and is not removed
-in this phase.
+EscapeWatch is implemented in Go. (It began as a Python prototype, which has been
+removed; this document records the structure of the Go implementation and the
+design decisions behind it.)
 
 ## Why Go
 
 A single statically linked binary runs in distroless/scratch images with no
-Python, shell, or package manager on the target. The default build disables CGO
+runtime, shell, or package manager on the target. The default build disables CGO
 so the binary is portable across AMD64 and ARM64. The core uses only the Go
 standard library (no third-party dependencies) so it builds offline.
 
-## Status: core + privileges, namespaces, filesystem, sockets, kernel, runtime versions, secrets, chains, Kubernetes, and the Kubernetes API
+## Packages
 
-This phase establishes the Go core and ports the privilege, namespace,
-filesystem, runtime-socket, kernel, runtime-version, secrets-exposure,
-attack-chain, Kubernetes-local, and authenticated Kubernetes-API checks. It is
-not yet the full catalog.
-
-Implemented:
+The privilege, namespace, filesystem, runtime-socket, kernel, runtime-version,
+secrets-exposure, attack-chain, Kubernetes-local, and authenticated
+Kubernetes-API checks are all implemented, along with the advisory catalog and
+the signed release pipeline.
 
 - `internal/findings` — severity, confidence, category, **finding state**, and
-  scoring, identical in semantics to the Python `models.py` (weights,
+  scoring, identical in semantics to the original Python prototype's scoring model (weights,
   multipliers, state derivation, grade with `U` for incomplete runs).
 - `internal/evidence` — a read-only `Source` (`ReadFile`, `Exists`, `ReadLink`,
   `ListDir`, `IsWritable`, `IsReadable`, `IsSocket`) with a real `OSSource` and a
@@ -60,7 +57,7 @@ Implemented:
   - Privileges (`privileges.go`): `EW-PRIV-001/002/003/011/012` capabilities
     (CapEff bitmask parse, host-scope severity, dangerous/critical subsets),
     `EW-PRIV-004/005` seccomp state (mode 2 filter is treated as the default and
-    yields no finding, matching Python), `EW-PRIV-006` AppArmor unconfined,
+    yields no finding, as in the original prototype), `EW-PRIV-006` AppArmor unconfined,
     `EW-PRIV-007` SELinux, `EW-PRIV-008` running as root, `EW-PRIV-009`
     NoNewPrivs, `EW-PRIV-010` ambient capabilities (CapAmb parse — Medium when
     the set intersects the dangerous caps, Low otherwise, since ambient caps are
@@ -98,7 +95,7 @@ Implemented:
     `EW-RT-004` CRI-O (CVE-2022-0811 cr8escape), `EW-RT-005` BuildKit (Leaky
     Vessels), `EW-RT-006`/`EW-RT-007` runc (CVE-2019-5736; CVE-2021-30465). The
     version is read from `/proc/<pid>/exe`, `/proc/<pid>/cmdline`, and a
-    runtime-named scan of the binary — the port **drops the Python reference's
+    runtime-named scan of the binary — the port **drops the original prototype's
     `exe --version` subprocess call**, because host command execution is
     forbidden by the safety contract. Runtime processes are only visible when
     the host PID namespace is shared (the `/proc/2` kthreadd gate). A detected
@@ -140,7 +137,7 @@ Implemented:
     `EW-K8S-005-SECRETS-READ`/`-PODS-CREATE`/`-SENSITIVE-WRITE`/`-WILDCARD-VERBS`
     variants for narrower escalation primitives, and an informational
     `EW-K8S-005` summary when nothing dangerous is confirmed. Every verb/resource
-    tuple and severity is ported from the Python reference; the check performs
+    tuple and severity is carried over from the original prototype; the check performs
     only authorization queries, never the operations themselves. `EW-K8S-007`
     audits admission webhooks via a read-only `GET`/`LIST` of the
     Validating/Mutating configurations: it flags `failurePolicy=Ignore`
@@ -161,7 +158,7 @@ Implemented:
   on its own with `--advisories`. See [advisories.md](advisories.md).
 - `cmd/escapewatch` — the CLI (`--format` terminal/compact/json/sarif,
   `--category`, `--active`, `--ci`, `--fail-on`, `--output`, `--advisories`,
-  `--version`) with the same CI exit codes as Python (0 clean, 1 over threshold,
+  `--version`) with CI exit codes (0 clean, 1 over threshold,
   2 incomplete/unsupported). `--version` reports the in-tree `meta.Version` and
   is overridden at release time by `-X main.version=<tag>`.
 - Release pipeline — `.goreleaser.yaml` builds reproducible, CGO-disabled static
@@ -172,58 +169,53 @@ Implemented:
   fmt/vet/test/cross-compile on pushes and PRs. See [releasing.md](releasing.md).
 
 With `EW-K8S-007` and `EW-PRIV-010` ported, the advisory catalog centralized,
-and the signed release pipeline in place, the Go migration is feature-complete
-against the Python reference (modulo the deliberately deferred checks below).
+and the signed release pipeline in place, every intended check is implemented
+(modulo the deliberately deferred checks below).
 
-Checks from the Python reference that are **deliberately deferred**:
+Checks that are **deliberately deferred**:
 
 - `EW-FS-009` (`/var/log` symlink-escape) — a bounded recursive directory walk,
   Kubernetes-only; portable over `ListDir`/`ReadLink` but not yet ported.
-- `EW-FS-011` (`/proc/1/mem` writable) — the Python reference detects this by
+- `EW-FS-011` (`/proc/1/mem` writable) — the original prototype detected this by
   opening the file `O_WRONLY`. The read-only safety contract forbids open-probes
   ("opening devices, or executing escape probes"), and an `access(2)`-based
   substitute has materially different reliability for `/proc/*/mem` (whose write
   permission is enforced at write time, not at `open`). Re-expressing this
   finding within the contract is a product decision, not an implementation
   detail, so it is held rather than silently weakened.
-- `EW-SOCK-003` (localhost management-port fingerprinting) — the Python version
-  opens TCP connections to runtime/API ports (Docker 2375, kubelet 10250, etc.)
+- `EW-SOCK-003` (localhost management-port fingerprinting) — the original prototype
+  opened TCP connections to runtime/API ports (Docker 2375, kubelet 10250, etc.)
   and sends unauthenticated HTTP requests to fingerprint the service. That is an
   active probe beyond the `--active` envelope the safety contract defines
   (cloud-metadata reachability and Kubernetes `GET`/`LIST` + authorization
   reviews). Whether active TCP service fingerprinting belongs in `--active` is a
   product decision, so this check is held.
 
-## Compatibility and parity
+## Output contract
 
-The migration is compatibility-led: check identifiers, finding semantics, JSON
-field names, finding states, and exit-code behavior are preserved. The Go JSON
-and the Python JSON describe the same contract (`schema_version` 1.0.0). One
-cosmetic difference: Go's JSON encoder prints whole-number floats without a
-trailing `.0` (e.g. `40` vs `40.0`); values are equal, so differential checks
-should compare parsed numbers, not bytes.
+The machine-readable output is versioned by `schema_version` (1.0.0) and matches
+[report.schema.json](../schemas/report.schema.json): check identifiers, finding
+semantics, JSON field names, finding states, and exit-code behavior are stable.
+Note that Go's JSON encoder prints whole-number floats without a trailing `.0`
+(e.g. `40` vs `40.0`); values are numerically equal, so consumers should compare
+parsed numbers, not bytes.
 
 ## Build, test, run
 
 ```bash
-# Build a static binary (needs the Go toolchain installed)
-make go-build        # -> dist/escapewatch  (CGO disabled)
-
-# Unit + differential tests
-make go-test
-
-# Static analysis
-make go-vet
-
-# Cross-compile for the supported platforms
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/escapewatch-linux-amd64 ./cmd/escapewatch
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/escapewatch-linux-arm64 ./cmd/escapewatch
+make build          # -> dist/escapewatch  (static, CGO disabled)
+make test           # unit tests
+make vet            # static analysis
+make crosscompile   # linux/amd64 + linux/arm64 static binaries
 ```
 
-## Differential testing
+## Testing
 
-Checks consume an injectable `evidence.Source`, so the same captured evidence
-can drive both implementations. `MapSource` fixtures in the Go tests mirror the
-Python golden scenarios; as the catalog grows, captured `/proc` and API
-fixtures under `testdata/` feed both the Go tests and the Python differential
-suite, and the two outputs are compared field by field.
+Checks consume injectable, read-only seams — `evidence.Source` (process/container
+metadata), `evidence.Prober` (bounded network), and `kube.Client` (authenticated
+Kubernetes API) — each with a real implementation and an in-memory fake
+(`MapSource`, `MapProber`, `kube.FakeClient`). Tests drive checks against fixture
+evidence and assert finding IDs, severities, and states, with no host, network,
+or cluster access. The example reports under `examples/` and the check inventory
+(`schemas/check-catalog.json`, `docs/check-inventory.md`) are regenerated from
+the live checks with `make examples` and `make inventory`.

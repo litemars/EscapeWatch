@@ -54,7 +54,7 @@ func (c KubeAPIReachabilityCheck) Evaluate(ctx Context) []findings.Finding {
 	}}
 }
 
-// RBAC verb/resource sets, mirroring the Python reference.
+// RBAC verb/resource sets.
 var (
 	highlySensitiveResources = toSet([]string{
 		"secrets", "pods", "pods/exec", "pods/attach", "pods/ephemeralcontainers",

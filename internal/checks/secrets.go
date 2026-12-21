@@ -9,7 +9,7 @@ import (
 
 // sensitiveKeywords flag an environment-variable name as likely holding a
 // secret. Keywords containing "_" match as a substring; the rest must match a
-// whole token (split on non-alphanumeric), mirroring the Python reference.
+// whole token (split on non-alphanumeric).
 var sensitiveKeywords = []string{
 	"password", "passwd", "secret", "token", "api_key", "apikey",
 	"access_key", "private_key", "aws_secret", "credential",

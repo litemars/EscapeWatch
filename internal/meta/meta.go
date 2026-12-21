@@ -1,6 +1,5 @@
 // Package meta holds build-independent version constants shared across the
-// EscapeWatch Go implementation. These are kept in step with the Python
-// reference implementation (src/escapewatch/__init__.py) during migration.
+// EscapeWatch implementation.
 package meta
 
 const (

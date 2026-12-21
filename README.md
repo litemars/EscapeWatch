@@ -59,7 +59,7 @@ cross-compilable for `linux/amd64` and `linux/arm64`:
 
 ```bash
 # Build dist/escapewatch
-make go-build
+make build
 
 # Or run directly from source
 go run ./cmd/escapewatch
@@ -131,7 +131,7 @@ VERSION=$(curl -fsSL https://api.github.com/repos/litemars/EscapeWatch/releases/
 Alternatively, copy a locally built binary in from the host:
 
 ```bash
-# Built with `make go-build`
+# Built with `make build`
 docker cp dist/escapewatch mycontainer:/usr/local/bin/
 docker exec mycontainer escapewatch --format json
 ```
@@ -273,7 +273,8 @@ Overall grade:
 
 - [docs/safety-contract.md](docs/safety-contract.md) — read-only behavior guarantees.
 - [docs/evidence-model.md](docs/evidence-model.md) — finding states and the finding contract.
-- [docs/check-inventory.md](docs/check-inventory.md) — generated baseline check catalog.
+- [docs/architecture.md](docs/architecture.md) — package layout and design decisions.
+- [docs/check-inventory.md](docs/check-inventory.md) — generated check catalog (`make inventory`).
 - [docs/checks.md](docs/checks.md) — per-check reference.
 - [docs/advisories.md](docs/advisories.md) — the built-in CVE/advisory catalog.
 - [docs/releasing.md](docs/releasing.md) — how releases are built, signed, and verified.

@@ -16,7 +16,7 @@ type mountEntry struct {
 }
 
 // parseMounts parses /proc/mounts (or a /proc/<pid>/mounts) into structured
-// entries, mirroring the Python reference's parse_mounts.
+// entries from the standard /proc/mounts format.
 func parseMounts(text string) []mountEntry {
 	var out []mountEntry
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
@@ -53,8 +53,7 @@ func isPathOrSubpath(mp, sensitive string) bool {
 // It resolves the longest matching mountpoint in /proc/mounts and inspects its
 // options for "ro". Returns false when /proc/mounts is unavailable or no
 // mountpoint matches (unknown is treated as not-read-only, so writability then
-// depends on the access(2) metadata check). Mirrors the Python
-// _is_on_readonly_mount gate on _is_writable.
+// depends on the access(2) metadata check).
 func onReadonlyMount(src evidence.Source, path string) bool {
 	mounts, ok := src.ReadFile("/proc/mounts")
 	if !ok {

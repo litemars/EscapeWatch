@@ -74,9 +74,9 @@ No secrets are required: signing uses the workflow's OIDC identity
 GoReleaser is not required for day-to-day work, but you can dry-run it:
 
 ```bash
-make go-release-check       # validate .goreleaser.yaml (goreleaser check)
-make go-release-snapshot    # full local build into dist/ (skips sign+sbom)
-make go-crosscompile        # just the two static binaries, no goreleaser
+make release-check       # validate .goreleaser.yaml (goreleaser check)
+make release-snapshot    # full local build into dist/ (skips sign+sbom)
+make crosscompile        # just the two static binaries, no goreleaser
 ```
 
 ## Verifying a downloaded release

@@ -1,7 +1,6 @@
 // Package findings defines the read-only finding contract: evidence states,
-// severity, confidence, categories, and scoring. It mirrors the Python
-// reference (src/escapewatch/models.py) so the two implementations can be
-// compared on the same evidence during migration.
+// severity, confidence, categories, and scoring. The contract is versioned by
+// schema_version and documented in schemas/report.schema.json.
 //
 // Severity, confidence, and state are deliberately independent. A version or
 // permission match is never promoted to a verified escape; it stays a
@@ -130,7 +129,6 @@ func (f Finding) WeightedScore() float64 {
 
 // EffectiveState returns an explicit State, or a conservative default so weak
 // version/advisory evidence is never presented as a confirmed weakness.
-// This matches Finding.effective_state in the Python reference.
 func (f Finding) EffectiveState() State {
 	if f.State != "" {
 		return f.State

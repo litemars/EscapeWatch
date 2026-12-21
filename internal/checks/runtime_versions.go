@@ -116,8 +116,8 @@ func scanBinaryForVersion(src evidence.Source, path string, binaryNames []string
 // readRuntimeVersion finds a runtime binary's version from read-only metadata:
 // the /proc/<pid>/exe symlink identifies the binary, then the version is read
 // from /proc/<pid>/cmdline or by scanning the binary. It never executes the
-// binary — the safety contract forbids host command execution — so it omits the
-// Python reference's `exe --version` subprocess call. Returns (version, path);
+// binary — the safety contract forbids host command execution, so there is no
+// `exe --version` subprocess call. Returns (version, path);
 // either may be empty. Runtime processes are only visible when the host PID
 // namespace is shared, which the /proc/2 kthreadd gate confirms.
 func readRuntimeVersion(src evidence.Source, binaryNames []string) (version, binaryPath string) {

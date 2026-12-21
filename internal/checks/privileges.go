@@ -11,7 +11,7 @@ import (
 )
 
 // capNames is the ordered Linux capability table; bit i corresponds to the i-th
-// name. Matches the Python reference order.
+// name. This is the canonical Linux capability order.
 var capNames = []string{
 	"cap_chown", "cap_dac_override", "cap_dac_read_search", "cap_fowner",
 	"cap_fsetid", "cap_kill", "cap_setgid", "cap_setuid",
@@ -75,8 +75,7 @@ func capLastCap(src evidence.Source) int {
 }
 
 // initialUserNS reports whether the current task's UID 0 confidently maps to
-// host UID 0 (the initial user namespace). Unknown => false, matching the
-// Python `_in_initial_user_namespace() is True` semantics.
+// host UID 0 (the initial user namespace). Unknown => false (conservative).
 func initialUserNS(src evidence.Source) bool {
 	m, ok := src.ReadFile("/proc/self/uid_map")
 	if !ok {

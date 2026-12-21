@@ -1,5 +1,5 @@
 // Package output renders an evaluation.Result into the supported formats. The
-// JSON shape matches the Python reference and schemas/report.schema.json and is
+// JSON shape matches schemas/report.schema.json and is
 // versioned by schema_version.
 package output
 

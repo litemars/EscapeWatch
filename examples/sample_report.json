@@ -21,37 +21,37 @@
     "namespace_ids": {}
   },
   "summary": {
-    "total_score": 124.0,
+    "total_score": 124,
     "grade": "F",
     "finding_count": 7,
     "max_severity": "critical",
-    "checks_executed": 47,
+    "checks_executed": 45,
     "checks_failed": 0,
     "assessment_complete": true,
     "finding_states": {
+      "control-present": 1,
       "control-weakness": 5,
-      "potential-exposure": 1,
-      "control-present": 1
+      "potential-exposure": 1
     },
     "categories": {
-      "runtime-privileges": {
-        "total_score": 63.0,
-        "finding_count": 3
-      },
       "filesystem-mounts": {
-        "total_score": 40.0,
-        "finding_count": 1
-      },
-      "runtime-versions": {
-        "total_score": 14.0,
-        "finding_count": 1
-      },
-      "secrets-exposure": {
-        "total_score": 7.0,
+        "total_score": 40,
         "finding_count": 1
       },
       "kubernetes": {
-        "total_score": 0.0,
+        "total_score": 0,
+        "finding_count": 1
+      },
+      "runtime-privileges": {
+        "total_score": 63,
+        "finding_count": 3
+      },
+      "runtime-versions": {
+        "total_score": 14,
+        "finding_count": 1
+      },
+      "secrets-exposure": {
+        "total_score": 7,
         "finding_count": 1
       }
     }
@@ -64,7 +64,7 @@
       "confidence": "high",
       "state": "control-weakness",
       "category": "runtime-privileges",
-      "evidence": "All Linux capabilities present in CapEff; container context is initial user namespace",
+      "evidence": "All Linux capabilities present in CapEff; container is in the initial user namespace",
       "why_it_matters": "A privileged container has full host device access and can escape to the host via device access, mount manipulation, or kernel module loading.",
       "remediation": "Remove --privileged. Grant only specific capabilities with --cap-add.",
       "references": [
@@ -73,7 +73,7 @@
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 40.0
+      "weighted_score": 40
     },
     {
       "id": "EW-FS-001",
@@ -91,7 +91,7 @@
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 40.0
+      "weighted_score": 40
     },
     {
       "id": "EW-PRIV-004",
@@ -107,7 +107,7 @@
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 20.0
+      "weighted_score": 20
     },
     {
       "id": "EW-RT-003",
@@ -120,12 +120,14 @@
       "why_it_matters": "An affected containerd exposes the host-net containerd-shim API; this is a potential exposure, not a confirmed escape, because distributions may have backported the fix.",
       "remediation": "Confirm the distribution's patched status and upgrade containerd if unpatched.",
       "references": [
-        "https://github.com/advisories/GHSA-36xw-fx78-c5r4"
+        "https://www.sentinelone.com/vulnerability-database/cve-2020-15257/",
+        "https://www.nccgroup.com/research/technical-advisory-containerd-containerd-shim-api-exposed-to-host-network-containers-cve-2020-15257/",
+        "https://github.com/containerd/containerd/security/advisories/GHSA-36xw-fx78-c5r4"
       ],
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 14.0
+      "weighted_score": 14
     },
     {
       "id": "EW-SECRET-001",
@@ -141,7 +143,7 @@
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 7.0
+      "weighted_score": 7
     },
     {
       "id": "EW-PRIV-009",
@@ -157,7 +159,7 @@
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 3.0
+      "weighted_score": 3
     },
     {
       "id": "EW-K8S-003",
@@ -166,14 +168,14 @@
       "confidence": "high",
       "state": "control-present",
       "category": "kubernetes",
-      "evidence": "API server reachable at https://10.96.0.1:443 within bounded timeout",
+      "evidence": "API server reachable at 10.96.0.1:443 within the bounded timeout",
       "why_it_matters": "API reachability is expected for most pods; it is reported as context, not a weakness.",
       "remediation": "No action required. Ensure NetworkPolicy and RBAC are scoped to the workload's needs.",
       "references": [],
       "prerequisites": [],
       "blocked_by": [],
       "score_excluded_reason": null,
-      "weighted_score": 0.0
+      "weighted_score": 0
     }
   ],
   "check_errors": []
