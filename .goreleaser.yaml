@@ -1,0 +1,92 @@
+# GoReleaser configuration for the EscapeWatch Go binary.
+#
+# Produces portable, statically linked (CGO disabled) builds for linux/amd64 and
+# linux/arm64, a reproducible archive set, a SHA-256 checksum manifest, a syft
+# SBOM per archive, and a keyless cosign signature over the checksum manifest.
+# The GitHub Actions workflow (.github/workflows/release.yml) runs this on a
+# version tag and adds build-provenance attestations. See docs/releasing.md.
+version: 2
+
+project_name: escapewatch
+
+# Fail the release early if the tree is not test-clean.
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+    - go test ./...
+
+builds:
+  - id: escapewatch
+    main: ./cmd/escapewatch
+    binary: escapewatch
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - "-s -w -X main.version={{ .Version }}"
+    # Reproducibility: pin the embedded build timestamp to the commit's.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: escapewatch
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE*
+      - docs/**/*
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+# Syft SBOM for each archive (requires syft in the release environment).
+sboms:
+  - id: archive
+    artifacts: archive
+
+# Keyless cosign signature over the checksum manifest. Signing the manifest
+# transitively covers every artifact it lists. Requires cosign and an OIDC
+# identity (GitHub Actions provides one via id-token: write).
+signs:
+  - cmd: cosign
+    certificate: "${artifact}.pem"
+    signature: "${artifact}.sig"
+    args:
+      - sign-blob
+      - "--output-certificate=${certificate}"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+      - "Merge pull request"
+      - "Merge branch"
+
+release:
+  github:
+    owner: litemars
+    name: EscapeWatch
+  draft: false
+  prerelease: auto
+  name_template: "EscapeWatch {{ .Tag }}"

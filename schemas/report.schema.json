@@ -1,0 +1,115 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/litemars/escapewatch/schemas/report.schema.json",
+  "title": "EscapeWatch assessment report",
+  "description": "Machine-readable output of `escapewatch --format json`. Versioned by schema_version.",
+  "type": "object",
+  "required": ["version", "schema_version", "environment", "summary", "findings", "check_errors"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "EscapeWatch application version."
+    },
+    "schema_version": {
+      "type": "string",
+      "description": "Version of this report/finding contract (independent of the app version).",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "environment": {
+      "type": "object",
+      "description": "Detected runtime environment. Read-only discovery only.",
+      "properties": {
+        "is_container": {"type": "boolean"},
+        "is_docker": {"type": "boolean"},
+        "is_kubernetes": {"type": "boolean"},
+        "is_containerd": {"type": "boolean"},
+        "is_host": {"type": "boolean"},
+        "is_rootless": {"type": "boolean"},
+        "allow_active_probes": {"type": "boolean"},
+        "kernel_version": {"type": "string"},
+        "cgroup_version": {"type": "string"},
+        "init_process": {"type": "string"},
+        "hostname": {"type": "string"},
+        "container_id": {"type": "string"},
+        "runtime_hints": {"type": "array", "items": {"type": "string"}},
+        "namespace_ids": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total_score", "grade", "finding_count", "assessment_complete"],
+      "properties": {
+        "total_score": {"type": "number"},
+        "grade": {"type": "string", "enum": ["A", "B", "C", "D", "F", "U"]},
+        "finding_count": {"type": "integer", "minimum": 0},
+        "max_severity": {"type": ["string", "null"], "enum": ["critical", "high", "medium", "low", "info", null]},
+        "checks_executed": {"type": "integer", "minimum": 0},
+        "checks_failed": {"type": "integer", "minimum": 0},
+        "assessment_complete": {"type": "boolean"},
+        "finding_states": {
+          "type": "object",
+          "description": "Count of findings by evidence state.",
+          "additionalProperties": {"type": "integer"}
+        },
+        "categories": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "total_score": {"type": "number"},
+              "finding_count": {"type": "integer"}
+            }
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/finding"}
+    },
+    "check_errors": {
+      "type": "array",
+      "description": "Checks that could not produce a trustworthy answer. Any entry forces grade U.",
+      "items": {
+        "type": "object",
+        "required": ["check", "category", "error"],
+        "properties": {
+          "check": {"type": "string"},
+          "category": {"type": "string"},
+          "error": {"type": "string"}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "finding": {
+      "type": "object",
+      "required": ["id", "title", "severity", "confidence", "state", "category", "evidence", "why_it_matters", "remediation"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "description": "Stable finding identifier, e.g. EW-FS-001."},
+        "title": {"type": "string"},
+        "severity": {"type": "string", "enum": ["critical", "high", "medium", "low", "info"],
+          "description": "Consequence if the observed weakness is relevant in context."},
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"],
+          "description": "Quality of the evidence, independent of severity."},
+        "state": {"type": "string",
+          "enum": ["control-present", "control-weakness", "potential-exposure", "inconclusive", "not-applicable"],
+          "description": "Read-only evidence verdict. A version/permission match never yields a verified escape."},
+        "category": {"type": "string",
+          "enum": ["runtime-privileges", "filesystem-mounts", "namespaces", "kubernetes",
+                   "cloud-metadata", "runtime-sockets", "secrets-exposure", "runtime-versions",
+                   "kernel-vulns", "attack-chains"]},
+        "evidence": {"type": "string", "description": "Observed metadata (redacted)."},
+        "why_it_matters": {"type": "string"},
+        "remediation": {"type": "string", "description": "Defensive configuration change. Never abuse instructions."},
+        "references": {"type": "array", "items": {"type": "string"}},
+        "prerequisites": {"type": "array", "items": {"type": "string"}},
+        "blocked_by": {"type": "array", "items": {"type": "string"}},
+        "score_excluded_reason": {"type": ["string", "null"]},
+        "weighted_score": {"type": "number"}
+      }
+    }
+  }
+}

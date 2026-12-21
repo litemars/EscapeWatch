@@ -6,8 +6,8 @@
       "tool": {
         "driver": {
           "name": "escapewatch",
-          "version": "0.2.0",
-          "informationUri": "https://github.com/escapewatch/escapewatch",
+          "version": "0.3.0",
+          "informationUri": "https://github.com/litemars/escapewatch",
           "rules": [
             {
               "id": "EW-PRIV-001",
@@ -16,12 +16,12 @@
                 "text": "Privileged container detected"
               },
               "fullDescription": {
-                "text": "A privileged container has full access to host devices and can trivially escape to the host."
+                "text": "A privileged container has full host device access and can escape to the host via device access, mount manipulation, or kernel module loading."
               },
               "helpUri": "https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities",
               "help": {
-                "text": "Remove --privileged flag. Grant only the specific capabilities needed with --cap-add.",
-                "markdown": "**Remediation:** Remove --privileged flag. Grant only the specific capabilities needed with --cap-add."
+                "text": "Remove --privileged. Grant only specific capabilities with --cap-add.",
+                "markdown": "**Remediation:** Remove --privileged. Grant only specific capabilities with --cap-add."
               },
               "defaultConfiguration": {
                 "level": "error"
@@ -36,17 +36,17 @@
             },
             {
               "id": "EW-FS-001",
-              "name": "Docker socket exposed",
+              "name": "Container runtime socket mounted",
               "shortDescription": {
-                "text": "Docker socket exposed"
+                "text": "Container runtime socket mounted"
               },
               "fullDescription": {
-                "text": "Access to the Docker socket allows full control over the container runtime, enabling container escape and host compromise."
+                "text": "A mounted Docker socket is a control interface to the host runtime; its exposure weakens the container-to-host boundary."
               },
-              "helpUri": "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html",
+              "helpUri": "https://docs.docker.com/engine/security/",
               "help": {
-                "text": "Remove the socket mount. If API access is needed, use a read-only proxy like docker-socket-proxy.",
-                "markdown": "**Remediation:** Remove the socket mount. If API access is needed, use a read-only proxy like docker-socket-proxy."
+                "text": "Do not mount the runtime socket into workloads. If a sidecar needs it, use a brokered, least-privilege proxy.",
+                "markdown": "**Remediation:** Do not mount the runtime socket into workloads. If a sidecar needs it, use a brokered, least-privilege proxy."
               },
               "defaultConfiguration": {
                 "level": "error"
@@ -66,12 +66,12 @@
                 "text": "Seccomp disabled"
               },
               "fullDescription": {
-                "text": "Without seccomp filtering, the container can invoke any syscall, greatly increasing the kernel attack surface."
+                "text": "Without seccomp the container can invoke any syscall, enlarging the kernel attack surface."
               },
-              "helpUri": "https://docs.docker.com/engine/security/seccomp/",
+              "helpUri": "",
               "help": {
-                "text": "Use the default Docker seccomp profile or apply a custom profile with --security-opt seccomp=<profile>.",
-                "markdown": "**Remediation:** Use the default Docker seccomp profile or apply a custom profile with --security-opt seccomp=<profile>."
+                "text": "Apply the default runtime seccomp profile or a custom profile.",
+                "markdown": "**Remediation:** Apply the default runtime seccomp profile or a custom profile."
               },
               "defaultConfiguration": {
                 "level": "error"
@@ -83,6 +83,106 @@
                 "severity": "high",
                 "confidence": "high"
               }
+            },
+            {
+              "id": "EW-RT-003",
+              "name": "containerd version in CVE-2020-15257 range",
+              "shortDescription": {
+                "text": "containerd version in CVE-2020-15257 range"
+              },
+              "fullDescription": {
+                "text": "An affected containerd exposes the host-net containerd-shim API; this is a potential exposure, not a confirmed escape, because distributions may have backported the fix."
+              },
+              "helpUri": "https://github.com/advisories/GHSA-36xw-fx78-c5r4",
+              "help": {
+                "text": "Confirm the distribution's patched status and upgrade containerd if unpatched.",
+                "markdown": "**Remediation:** Confirm the distribution's patched status and upgrade containerd if unpatched."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "runtime-versions"
+                ],
+                "severity": "high",
+                "confidence": "medium"
+              }
+            },
+            {
+              "id": "EW-SECRET-001",
+              "name": "Sensitive environment variables detected (3)",
+              "shortDescription": {
+                "text": "Sensitive environment variables detected (3)"
+              },
+              "fullDescription": {
+                "text": "Secrets in the environment are visible to any process in the container and leak into logs and crash dumps."
+              },
+              "helpUri": "",
+              "help": {
+                "text": "Move secrets to a mounted secret store or a secrets manager; do not pass them via env.",
+                "markdown": "**Remediation:** Move secrets to a mounted secret store or a secrets manager; do not pass them via env."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "tags": [
+                  "secrets-exposure"
+                ],
+                "severity": "medium",
+                "confidence": "medium"
+              }
+            },
+            {
+              "id": "EW-PRIV-009",
+              "name": "no_new_privs not set",
+              "shortDescription": {
+                "text": "no_new_privs not set"
+              },
+              "fullDescription": {
+                "text": "Without no_new_privs, a child process can gain privileges via SUID binaries."
+              },
+              "helpUri": "",
+              "help": {
+                "text": "Set allowPrivilegeEscalation: false (Kubernetes) or --security-opt no-new-privileges.",
+                "markdown": "**Remediation:** Set allowPrivilegeEscalation: false (Kubernetes) or --security-opt no-new-privileges."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "tags": [
+                  "runtime-privileges"
+                ],
+                "severity": "low",
+                "confidence": "high"
+              }
+            },
+            {
+              "id": "EW-K8S-003",
+              "name": "Kubernetes API server reachable",
+              "shortDescription": {
+                "text": "Kubernetes API server reachable"
+              },
+              "fullDescription": {
+                "text": "API reachability is expected for most pods; it is reported as context, not a weakness."
+              },
+              "helpUri": "",
+              "help": {
+                "text": "No action required. Ensure NetworkPolicy and RBAC are scoped to the workload's needs.",
+                "markdown": "**Remediation:** No action required. Ensure NetworkPolicy and RBAC are scoped to the workload's needs."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "tags": [
+                  "kubernetes"
+                ],
+                "severity": "info",
+                "confidence": "high"
+              }
             }
           ]
         }
@@ -92,42 +192,126 @@
           "ruleId": "EW-PRIV-001",
           "level": "error",
           "message": {
-            "text": "CapEff=0000003fffffffff (all capabilities)"
+            "text": "Privileged container detected: All Linux capabilities present in CapEff; container context is initial user namespace"
           },
           "properties": {
+            "title": "Privileged container detected",
             "severity": "critical",
             "confidence": "high",
             "category": "runtime-privileges",
             "weightedScore": 40.0,
-            "remediation": "Remove --privileged flag. Grant only the specific capabilities needed with --cap-add."
+            "remediation": "Remove --privileged. Grant only specific capabilities with --cap-add.",
+            "state": "control-weakness",
+            "prerequisites": [],
+            "blockedBy": []
           }
         },
         {
           "ruleId": "EW-FS-001",
           "level": "error",
           "message": {
-            "text": "Socket found: /var/run/docker.sock"
+            "text": "Container runtime socket mounted: Socket found: /var/run/docker.sock"
           },
           "properties": {
+            "title": "Container runtime socket mounted",
             "severity": "critical",
             "confidence": "high",
             "category": "filesystem-mounts",
             "weightedScore": 40.0,
-            "remediation": "Remove the socket mount. If API access is needed, use a read-only proxy like docker-socket-proxy."
+            "remediation": "Do not mount the runtime socket into workloads. If a sidecar needs it, use a brokered, least-privilege proxy.",
+            "state": "control-weakness",
+            "prerequisites": [],
+            "blockedBy": []
           }
         },
         {
           "ruleId": "EW-PRIV-004",
           "level": "error",
           "message": {
-            "text": "Seccomp mode: 0 (disabled)"
+            "text": "Seccomp disabled: Seccomp field in /proc/self/status reports mode 0 (disabled)"
           },
           "properties": {
+            "title": "Seccomp disabled",
             "severity": "high",
             "confidence": "high",
             "category": "runtime-privileges",
             "weightedScore": 20.0,
-            "remediation": "Use the default Docker seccomp profile or apply a custom profile with --security-opt seccomp=<profile>."
+            "remediation": "Apply the default runtime seccomp profile or a custom profile.",
+            "state": "control-weakness",
+            "prerequisites": [],
+            "blockedBy": []
+          }
+        },
+        {
+          "ruleId": "EW-RT-003",
+          "level": "error",
+          "message": {
+            "text": "containerd version in CVE-2020-15257 range: containerd 1.3.4 is at or below the CVE-2020-15257 fixed version; backport status unknown"
+          },
+          "properties": {
+            "title": "containerd version in CVE-2020-15257 range",
+            "severity": "high",
+            "confidence": "medium",
+            "category": "runtime-versions",
+            "weightedScore": 14.0,
+            "remediation": "Confirm the distribution's patched status and upgrade containerd if unpatched.",
+            "state": "potential-exposure",
+            "prerequisites": [],
+            "blockedBy": []
+          }
+        },
+        {
+          "ruleId": "EW-SECRET-001",
+          "level": "warning",
+          "message": {
+            "text": "Sensitive environment variables detected (3): 3 environment variables match secret-like key patterns (values redacted)"
+          },
+          "properties": {
+            "title": "Sensitive environment variables detected (3)",
+            "severity": "medium",
+            "confidence": "medium",
+            "category": "secrets-exposure",
+            "weightedScore": 7.0,
+            "remediation": "Move secrets to a mounted secret store or a secrets manager; do not pass them via env.",
+            "state": "control-weakness",
+            "prerequisites": [],
+            "blockedBy": []
+          }
+        },
+        {
+          "ruleId": "EW-PRIV-009",
+          "level": "note",
+          "message": {
+            "text": "no_new_privs not set: NoNewPrivs is 0 in /proc/self/status"
+          },
+          "properties": {
+            "title": "no_new_privs not set",
+            "severity": "low",
+            "confidence": "high",
+            "category": "runtime-privileges",
+            "weightedScore": 3.0,
+            "remediation": "Set allowPrivilegeEscalation: false (Kubernetes) or --security-opt no-new-privileges.",
+            "state": "control-weakness",
+            "prerequisites": [],
+            "blockedBy": []
+          }
+        },
+        {
+          "ruleId": "EW-K8S-003",
+          "level": "note",
+          "message": {
+            "text": "Kubernetes API server reachable: API server reachable at https://10.96.0.1:443 within bounded timeout"
+          },
+          "properties": {
+            "title": "Kubernetes API server reachable",
+            "severity": "info",
+            "confidence": "high",
+            "category": "kubernetes",
+            "weightedScore": 0.0,
+            "remediation": "No action required. Ensure NetworkPolicy and RBAC are scoped to the workload's needs.",
+            "state": "control-present",
+            "prerequisites": [],
+            "blockedBy": []
           }
         }
       ],
@@ -138,14 +322,36 @@
             "environment": {
               "is_container": true,
               "is_docker": true,
-              "is_kubernetes": false,
-              "kernel_version": "5.15.0-91-generic"
+              "is_kubernetes": true,
+              "is_containerd": false,
+              "is_host": false,
+              "is_rootless": false,
+              "allow_active_probes": false,
+              "kernel_version": "6.1.0-21-amd64",
+              "cgroup_version": "v1",
+              "init_process": "pause",
+              "hostname": "demo-pod",
+              "container_id": "9f1c2a3b4d5e6f70",
+              "runtime_hints": [
+                "docker",
+                "kubernetes"
+              ],
+              "namespace_ids": {}
             },
             "summary": {
-              "totalScore": 109.1,
+              "schemaVersion": "1.0.0",
+              "totalScore": 124.0,
               "grade": "F",
-              "findingCount": 6
-            }
+              "findingCount": 7,
+              "checksExecuted": 47,
+              "checksFailed": 0,
+              "findingStates": {
+                "control-weakness": 5,
+                "potential-exposure": 1,
+                "control-present": 1
+              }
+            },
+            "checkErrors": []
           }
         }
       ]

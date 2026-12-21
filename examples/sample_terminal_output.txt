@@ -3,50 +3,54 @@
   EscapeWatch — Container Escape Risk Assessment
 ======================================================================
 
-  Context:      Docker container
-  Kernel:       5.15.0-91-generic
-  Hostname:     vulnerable-container
-  cgroup:       v2
-  Init:         bash
+  Context:      Kubernetes pod
+  Kernel:       6.1.0-21-amd64
+  Hostname:     demo-pod
+  cgroup:       v1
+  Init:         pause
 
-  Risk Score: 109  Grade: F  Findings: 6
+  Risk Score: 124  Grade: F  Findings: 7
 
 ----------------------------------------------------------------------
   [!!] EW-PRIV-001 — Privileged container detected
-     Severity: critical  Confidence: high  Score: 40
-     Evidence: CapEff=0000003fffffffff (all capabilities)
-     Impact: A privileged container has full access to host devices and can trivially escape to the host.
-     Fix: Remove --privileged flag. Grant only the specific capabilities needed with --cap-add.
-     Ref: https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities
+     State: control-weakness  Severity: critical  Confidence: high  Score: 40
+     Evidence: All Linux capabilities present in CapEff; container context is initial user namespace
+     Impact: A privileged container has full host device access and can escape to the host via device access, mount manipulation, or kernel module loading.
+     Fix: Remove --privileged. Grant only specific capabilities with --cap-add.
 
-  [!!] EW-FS-001 — Docker socket exposed
-     Severity: critical  Confidence: high  Score: 40
+  [!!] EW-FS-001 — Container runtime socket mounted
+     State: control-weakness  Severity: critical  Confidence: high  Score: 40
      Evidence: Socket found: /var/run/docker.sock
-     Impact: Access to the Docker socket allows full control over the container runtime, enabling container escape and host compromise.
-     Fix: Remove the socket mount. If API access is needed, use a read-only proxy like docker-socket-proxy.
-     Ref: https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html
+     Impact: A mounted Docker socket is a control interface to the host runtime; its exposure weakens the container-to-host boundary.
+     Fix: Do not mount the runtime socket into workloads. If a sidecar needs it, use a brokered, least-privilege proxy.
 
   [!]  EW-PRIV-004 — Seccomp disabled
-     Severity: high  Confidence: high  Score: 20
-     Evidence: Seccomp mode: 0 (disabled)
-     Impact: Without seccomp filtering, the container can invoke any syscall, greatly increasing the kernel attack surface.
-     Fix: Use the default Docker seccomp profile or apply a custom profile with --security-opt seccomp=<profile>.
-     Ref: https://docs.docker.com/engine/security/seccomp/
+     State: control-weakness  Severity: high  Confidence: high  Score: 20
+     Evidence: Seccomp field in /proc/self/status reports mode 0 (disabled)
+     Impact: Without seccomp the container can invoke any syscall, enlarging the kernel attack surface.
+     Fix: Apply the default runtime seccomp profile or a custom profile.
+
+  [!]  EW-RT-003 — containerd version in CVE-2020-15257 range
+     State: potential-exposure  Severity: high  Confidence: medium  Score: 14
+     Evidence: containerd 1.3.4 is at or below the CVE-2020-15257 fixed version; backport status unknown
+     Impact: An affected containerd exposes the host-net containerd-shim API; this is a potential exposure, not a confirmed escape, because distributions may have backported the fix.
+     Fix: Confirm the distribution's patched status and upgrade containerd if unpatched.
 
   [~]  EW-SECRET-001 — Sensitive environment variables detected (3)
-     Severity: medium  Confidence: medium  Score: 7
-     Evidence: DB_PASSWORD=se***REDACTED***rd; API_TOKEN=ab***REDACTED***ef
-     Impact: Secrets in environment variables are visible to any process in the container and may leak through logs or debug endpoints.
-     Fix: Use mounted secrets files or a secrets manager instead of environment variables for sensitive data.
+     State: control-weakness  Severity: medium  Confidence: medium  Score: 7
+     Evidence: 3 environment variables match secret-like key patterns (values redacted)
+     Impact: Secrets in the environment are visible to any process in the container and leak into logs and crash dumps.
+     Fix: Move secrets to a mounted secret store or a secrets manager; do not pass them via env.
 
   [.]  EW-PRIV-009 — no_new_privs not set
-     Severity: low  Confidence: medium  Score: 2
-     Evidence: NoNewPrivs: 0
-     Impact: Without no_new_privs, processes can gain additional privileges through setuid binaries or capability-aware programs.
-     Fix: Set --security-opt no-new-privileges:true in Docker.
+     State: control-weakness  Severity: low  Confidence: high  Score: 3
+     Evidence: NoNewPrivs is 0 in /proc/self/status
+     Impact: Without no_new_privs, a child process can gain privileges via SUID binaries.
+     Fix: Set allowPrivilegeEscalation: false (Kubernetes) or --security-opt no-new-privileges.
 
   [i]  EW-K8S-003 — Kubernetes API server reachable
-     Severity: info  Confidence: high  Score: 0
-     Evidence: API server at 10.96.0.1:443 is reachable
-     Impact: API server reachability combined with a service account token means the pod can interact with the Kubernetes API.
-     Fix: Use NetworkPolicy to restrict API server access from pods that don't need it.
+     State: control-present  Severity: info  Confidence: high  Score: 0
+     Evidence: API server reachable at https://10.96.0.1:443 within bounded timeout
+     Impact: API reachability is expected for most pods; it is reported as context, not a weakness.
+     Fix: No action required. Ensure NetworkPolicy and RBAC are scoped to the workload's needs.
+

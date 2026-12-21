@@ -11,7 +11,6 @@ from escapewatch.models import (
     Category,
     CheckError,
     EnvironmentInfo,
-    VerificationStatus,
 )
 
 logger = logging.getLogger("escapewatch")
@@ -30,10 +29,7 @@ import escapewatch.checks.chains  # noqa: F401
 
 def _suppress_correlated_scores(findings: list) -> None:
     """Keep component evidence but do not charge twice for one attack path."""
-    ids = {
-        f.id for f in findings
-        if f.verification.status != VerificationStatus.REJECTED
-    }
+    ids = {f.id for f in findings}
     superseded: dict[str, set[str]] = {}
     if "EW-CHAIN-001" in ids:
         superseded["EW-CHAIN-001"] = {"EW-NS-001", "EW-PRIV-002", "EW-FS-011"}
@@ -64,24 +60,22 @@ def _suppress_correlated_scores(findings: list) -> None:
 def run_assessment(
     categories: list[Category] | None = None,
     environment: EnvironmentInfo | None = None,
-    verification_mode: str | None = None,
-    confirmed_only: bool = False,
-    exploit_image: str = "",
     active: bool = False,
-    verification_ids: set[str] | None = None,
-    verification_timeout: float = 5,
-    payload_command: str = "",
 ) -> AssessmentResult:
-    """Run the full assessment pipeline.
+    """Run the full read-only assessment pipeline.
 
     Args:
         categories: Optional list of categories to restrict checks to.
                     If None, all categories are checked.
         environment: Optional pre-detected environment (for testing).
+        active: Allow bounded, read-only network/API reads (cloud metadata
+                reachability and in-cluster Kubernetes reads plus non-persistent
+                SelfSubjectAccessReview authorization reviews). No mutations are
+                ever performed. See docs/safety-contract.md.
     """
     if environment is None:
         environment = detect_environment()
-    environment.allow_active_probes = active or verification_mode is not None
+    environment.allow_active_probes = active
 
     result = AssessmentResult(environment=environment)
 
@@ -129,30 +123,8 @@ def run_assessment(
                 error=f"{type(exc).__name__}: {exc}",
             ))
 
-    if verification_mode:
-        from escapewatch.verification import VerificationContext, verify_findings
-
-        verify_findings(
-            result.findings,
-            VerificationContext(
-                mode=verification_mode,
-                exploit_image=exploit_image,
-                timeout=verification_timeout,
-                payload_command=payload_command,
-            ),
-            only_ids=verification_ids,
-        )
-
-    if confirmed_only:
-        confirmed = [
-            finding for finding in result.findings
-            if finding.verification.status == VerificationStatus.CONFIRMED
-        ]
-        result.suppressed_candidate_count = len(result.findings) - len(confirmed)
-        result.findings = confirmed
-
-    # Correlation must use the final visible set. Otherwise a rejected or
-    # filtered-out chain can leave a confirmed component with a zero score.
+    # Correlation runs on the final finding set so a composite attack-chain
+    # finding is scored once instead of double-counting its components.
     _suppress_correlated_scores(result.findings)
 
     return result

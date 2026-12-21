@@ -5,3 +5,9 @@ __pycache__/
 *.pyc
 venv
 tests
+
+# Go build artifacts
+/dist/
+/escapewatch
+*.test
+*.out

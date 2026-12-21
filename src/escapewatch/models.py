@@ -5,34 +5,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-class VerificationStatus(enum.Enum):
-    """Result of checking whether a reported primitive is operational."""
+class FindingState(enum.Enum):
+    """Read-only evidence verdict for a finding.
 
-    NOT_RUN = "not-run"
-    CONFIRMED = "confirmed"
-    REJECTED = "rejected"
-    UNKNOWN = "unknown"
-    UNSUPPORTED = "unsupported"
+    EscapeWatch reports what the observable evidence supports; it never proves
+    an escape by performing one. These states describe the isolation control the
+    finding is about, not an exploit outcome. See docs/evidence-model.md.
+    """
 
-
-@dataclass
-class Verification:
-    """Exploitability validation attached to a finding."""
-
-    status: VerificationStatus = VerificationStatus.NOT_RUN
-    method: str = ""
-    detail: str = ""
-    exploit_id: str = ""
-    mutating: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "status": self.status.value,
-            "method": self.method,
-            "detail": self.detail,
-            "exploit_id": self.exploit_id or None,
-            "mutating": self.mutating,
-        }
+    CONTROL_PRESENT = "control-present"
+    CONTROL_WEAKNESS = "control-weakness"
+    POTENTIAL_EXPOSURE = "potential-exposure"
+    INCONCLUSIVE = "inconclusive"
+    NOT_APPLICABLE = "not-applicable"
 
 
 class Severity(enum.Enum):
@@ -111,7 +96,7 @@ class Finding:
     references: list[str] = field(default_factory=list)
     prerequisites: list[str] = field(default_factory=list)
     blocked_by: list[str] = field(default_factory=list)
-    verification: Verification = field(default_factory=Verification)
+    state: FindingState | None = None
     score_excluded_reason: str = ""
 
     @property
@@ -120,12 +105,38 @@ class Finding:
             return 0.0
         return self.severity.weight * self.confidence.multiplier
 
+    @property
+    def effective_state(self) -> FindingState:
+        """The finding's evidence verdict.
+
+        Checks may set ``state`` explicitly. When they do not, a conservative
+        default is derived so that weak version/advisory evidence is never
+        presented as a confirmed weakness (see docs/evidence-model.md):
+
+        - INFO findings record an observed hardening control -> control-present.
+        - Version- and advisory-driven categories (runtime versions, kernel
+          vulnerabilities) can only ever be a *potential* exposure, because a
+          version match cannot account for vendor backports.
+        - Low-confidence evidence is a potential exposure, not a weakness.
+        - Everything else is a directly observed control weakness.
+        """
+        if self.state is not None:
+            return self.state
+        if self.severity == Severity.INFO:
+            return FindingState.CONTROL_PRESENT
+        if self.category in (Category.RUNTIME, Category.KERNEL):
+            return FindingState.POTENTIAL_EXPOSURE
+        if self.confidence == Confidence.LOW:
+            return FindingState.POTENTIAL_EXPOSURE
+        return FindingState.CONTROL_WEAKNESS
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "title": self.title,
             "severity": self.severity.value,
             "confidence": self.confidence.value,
+            "state": self.effective_state.value,
             "category": self.category.value,
             "evidence": self.evidence,
             "why_it_matters": self.why_it_matters,
@@ -133,7 +144,6 @@ class Finding:
             "references": self.references,
             "prerequisites": self.prerequisites,
             "blocked_by": self.blocked_by,
-            "verification": self.verification.to_dict(),
             "score_excluded_reason": self.score_excluded_reason or None,
             "weighted_score": self.weighted_score,
         }
@@ -232,7 +242,6 @@ class AssessmentResult:
     findings: list[Finding] = field(default_factory=list)
     check_count: int = 0
     check_errors: list[CheckError] = field(default_factory=list)
-    suppressed_candidate_count: int = 0
 
     @property
     def total_score(self) -> float:
@@ -277,11 +286,19 @@ class AssessmentResult:
             return "D"
         return "F"
 
+    def finding_state_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for f in self.findings:
+            key = f.effective_state.value
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
     def to_dict(self) -> dict[str, Any]:
-        from escapewatch import __version__
+        from escapewatch import __version__, SCHEMA_VERSION
 
         return {
             "version": __version__,
+            "schema_version": SCHEMA_VERSION,
             "environment": self.environment.to_dict(),
             "summary": {
                 "total_score": self.total_score,
@@ -291,7 +308,7 @@ class AssessmentResult:
                 "checks_executed": self.check_count,
                 "checks_failed": len(self.check_errors),
                 "assessment_complete": not self.check_errors,
-                "suppressed_candidate_count": self.suppressed_candidate_count,
+                "finding_states": self.finding_state_counts(),
                 "categories": {
                     cat.value: {
                         "total_score": cs.total_score,

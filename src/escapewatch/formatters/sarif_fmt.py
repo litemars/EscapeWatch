@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import TextIO
 
-from escapewatch import __version__
+from escapewatch import __version__, SCHEMA_VERSION
 from escapewatch.models import AssessmentResult, Finding
 
 
@@ -61,12 +61,13 @@ class SARIFFormatter:
                     "properties": {
                         "environment": result.environment.to_dict(),
                         "summary": {
+                            "schemaVersion": SCHEMA_VERSION,
                             "totalScore": result.total_score,
                             "grade": result.grade,
                             "findingCount": len(result.findings),
                             "checksExecuted": result.check_count,
                             "checksFailed": len(result.check_errors),
-                            "suppressedCandidateCount": result.suppressed_candidate_count,
+                            "findingStates": result.finding_state_counts(),
                         },
                         "checkErrors": [e.to_dict() for e in result.check_errors],
                     },
@@ -135,7 +136,7 @@ class SARIFFormatter:
                 "category": finding.category.value,
                 "weightedScore": finding.weighted_score,
                 "remediation": finding.remediation,
-                "verification": finding.verification.to_dict(),
+                "state": finding.effective_state.value,
                 "prerequisites": finding.prerequisites,
                 "blockedBy": finding.blocked_by,
             },
